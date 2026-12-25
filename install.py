@@ -27,7 +27,7 @@ CODEX=HOME/'.codex/config.toml'
 AGY=HOME/'.gemini/config/mcp_config.json'
 ARGS=['-E','-s','-B',str(APP/'memory_mcp.py')]
 URL='http://127.0.0.1:17863'
-APPS=['runtime_paths.py','main.py','intelligence.py','vectors.py','recall_hook.py','codex_source.py','other_sources.py','storage.py','web.py','memory_mcp.py',
+APPS=['runtime_paths.py','main.py','intelligence.py','vectors.py','portable_vectors.py','recall_hook.py','codex_source.py','other_sources.py','storage.py','web.py','memory_mcp.py',
       'static/index.html','static/app.js','static/style.css','static/mark.svg']
 
 def put(path,content,previous=None):
@@ -118,6 +118,8 @@ def install(check_only=False,autostart=True,docker_mode=False):
     os.umask(0o077)
     if hasattr(os,'geteuid') and os.geteuid()==0 and not check_only:
         raise RuntimeError('请以普通用户安装，不要使用 sudo')
+    if os.environ.get('SHIYI_HOME') or os.environ.get('AI_MEMORY_HISTORY_HOME'):
+        raise RuntimeError('自定义目录请使用 main.py 前台启动，安装时请移除临时目录变量')
     docker=None
     if docker_mode:
         docker=shutil.which('docker')
@@ -126,8 +128,6 @@ def install(check_only=False,autostart=True,docker_mode=False):
         autostart=False
     else:
         check_runtime()
-        if os.environ.get('SHIYI_HOME') or os.environ.get('AI_MEMORY_HISTORY_HOME'):
-            raise RuntimeError('自定义目录请使用 main.py 前台启动，安装时请移除临时目录变量')
     argv=[PY,'-E','-s','-B',str(APP/'web.py')]
     if autostart:
         services.check(argv)

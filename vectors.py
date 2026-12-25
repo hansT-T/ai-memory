@@ -3,9 +3,13 @@ import ctypes as c
 from functools import lru_cache
 from pathlib import Path
 import re
+import sys
+import portable_vectors
 
 @lru_cache(maxsize=1)
 def library():
+    if sys.platform!='darwin':
+        return None
     try:
         lib=c.CDLL(str(Path(__file__).with_name('embedding.dylib')))
         lib.encode.argtypes=[c.c_char_p,c.c_int,c.POINTER(c.c_float),c.c_int]
@@ -17,7 +21,9 @@ def library():
 
 def encode(text):
     lib=library()
-    if lib and len(text)>=4:
+    if not lib:
+        return portable_vectors.encode(text)
+    if len(text)>=4:
         out=(c.c_float*1024)()
         zh=bool(re.search('[一-龥]',text))
         n=lib.encode(text[:240].encode(),zh,out,len(out))
@@ -34,7 +40,9 @@ def centered(query, rows):
     """Remove the corpus mean before cosine scoring to reduce common language bias."""
     import math
     lib=library()
-    if not query or not lib:
+    if not lib:
+        return portable_vectors.cosine(query,rows)
+    if not query:
         return {}
     group={k:v[1:] for k,v in rows.items() if v and len(v)==len(query) and v[0]==query[0]}
     if len(group)<10:

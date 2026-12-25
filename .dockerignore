@@ -7,6 +7,7 @@
 !other_sources.py
 !intelligence.py
 !vectors.py
+!portable_vectors.py
 !memory_mcp.py
 !recall_hook.py
 !static/

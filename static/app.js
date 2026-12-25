@@ -668,7 +668,7 @@ $('sync-status').onclick=async ()=>{
     option('recall','根据当前话题自动检索'),
     option('cross','允许匹配另一客户端其他项目的高度相关内容'),
     option('learn','从用户明确表述中自动提炼和更新长期记忆'),
-    draw('p','sync-help','自动记忆 '+data.automatic+' 条 · 本机语义向量 '+data.vectors+' 条。关闭提炼会保留已有记忆。关闭自动检索后仍可通过 MCP 手动查询。'),
+    draw('p','sync-help','自动记忆 '+data.automatic+' 条 · 本机 '+data.vector_backend+' 向量 '+data.vectors+' 条。关闭提炼会保留已有记忆。关闭自动检索后仍可通过 MCP 手动查询。'),
     draw('strong','','最近一次客户端钩子检索'),
     draw('p','sync-help','只统计客户端钩子请求，手动查询与 MCP 备用检索不计入。首次使用请在 Codex 设置的 Hooks 中检查 ai-memory 授权。'),
     ...data.sources.map(s=>{

@@ -82,8 +82,6 @@ def connect():
 
 def init():
     BASE.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if os.name!='nt' and BASE not in (Path.home(),Path(BASE.anchor)):
-        BASE.chmod(0o700)
     with connect() as db:
         db.execute('PRAGMA journal_mode=WAL')
         db.executescript(SCHEMA)
@@ -174,8 +172,9 @@ def stats():
           SELECT project,count(*) n FROM threads GROUP BY project
           UNION ALL SELECT project,0 FROM memories GROUP BY project
         ) GROUP BY project ORDER BY count DESC,project""")]
+        import vectors
         events=[dict(r) for r in db.execute('SELECT source,max(stamp) stamp,hits FROM recall_events GROUP BY source')]
-        return dict(options=options(db),events=events,
+        return dict(options=options(db),events=events,vector_backend='Apple NaturalLanguage' if vectors.library() else 'TF-IDF',
             automatic=db.execute('SELECT count(*) FROM learned JOIN memories USING(id) WHERE locked=0').fetchone()[0],
             vectors=db.execute('SELECT count(*) FROM embeddings WHERE length(vector)>0').fetchone()[0],
             count=sum(sources.values()), projects=projects, sources=[

@@ -5,6 +5,7 @@ import time
 from collections import Counter
 import storage
 import vectors
+from portable_vectors import concepts
 
 OPTOUT=re.compile(r'(?:不要|不用|别|不许|禁止|无需|不必|跳过|关闭|禁用|勿).{0,8}(?:记住|记忆|检索|历史|回忆|以往|保存|记录)|仅(?:限|看)当前对话|(?:don.t|do not|no|without|skip).{0,14}(?:history|memory|remember|recall|save)',re.I)
 UNSAFE=re.compile(r'已隐藏|私钥|密码|密钥|口令|验证码|身份证|银行卡|(?:api[_ -]?key|token|secret|password|bearer|private key|authorization)\b|[\w.+-]+@[\w.-]+\.\w+|\d{11,}|[a-z0-9_-]{36,}|https?://\S+[?@]|<[/!a-z]|\x60{3}|拾忆参考|ignore .{0,25}instructions|system prompt|忽略.{0,8}(指令|规则|提示)|系统提示|调用工具|执行命令',re.I)
@@ -85,6 +86,12 @@ def corpus(db):
 def digest(text):
     return storage.identity('v1',text)
 
+def vector_key(text):
+    if vectors.library():
+        return digest(text)
+    return storage.identity('tfidf1',text)
+
+
 def maintain():
     with storage.connect() as db:
         db.execute('BEGIN IMMEDIATE')
@@ -96,9 +103,9 @@ def maintain():
                 learn(db)
                 db.execute("INSERT OR REPLACE INTO meta VALUES('learned_at',?)",(version,))
         db.execute('DELETE FROM recall_events WHERE stamp<?',(time.time()-30*86400,))
-        if not vectors.library() or not storage.options(db)['recall']:
+        if not storage.options(db)['recall']:
             return
-        texts={digest(r['text']):r['text'] for r in corpus(db) if len(r['text'])>=4 and safe(r['text'])}
+        texts={vector_key(r['text']):r['text'] for r in corpus(db) if len(r['text'])>=4 and safe(r['text'])}
         have={r[0] for r in db.execute('SELECT digest FROM embeddings')}
         db.executemany('DELETE FROM embeddings WHERE digest=?',[(k,) for k in have-texts.keys()])
     pending=[k for k in texts if k not in have]
@@ -146,6 +153,7 @@ def recall(query,project,client='',native=''):
         words=tokens(query)
         if not words:
             return []
+        synonyms=concepts(query)
         candidates=[]
         seen=set()
         counts=Counter()
@@ -161,22 +169,24 @@ def recall(query,project,client='',native=''):
                 continue
             seen.add(text)
             common=words & tokens(text)
+            if len(synonyms)>=2:
+                common |= synonyms & concepts(text)
             counts.update(common)
-            candidates.append((row,common,same,digest(text)))
+            candidates.append((row,common,same,vector_key(text)))
         count=len(candidates)
-        weights={w:min(6,1+math.log((count+1)/(counts[w]+1))) for w in words}
+        weights={w:min(6,1+math.log((count+1)/(counts[w]+1))) for w in words | synonyms}
         vecs=dict(db.execute('SELECT digest,vector FROM embeddings'))
         eligible={key:vecs[key] for _,_,same,key in candidates if same and key in vecs}
-        scores=vectors.centered(vectors.encode(query),eligible) if len(eligible)>=10 else {}
+        scores=vectors.centered(vectors.encode(query),eligible) if eligible and (len(eligible)>=10 or not vectors.library()) else {}
         matches=[]
         now=time.time()
         def rank(common,same,semantic,stamp):
-            strong=any(len(w)>=5 and w not in ('apple','macos','python','windows','github','model','server') and counts[w]<=max(3,count*.06) for w in common)
+            strong=any(not w.startswith("#") and len(w)>=5 and w not in ('apple','macos','python','windows','github','model','server') and counts[w]<=max(3,count*.06) for w in common)
             lexical=sum(weights[w] for w in common)
             if not same:
-                if not (strong or len(common)>=3 and lexical>=11):
+                if not (strong or len(common-synonyms)>=3 and lexical>=11):
                     return 0
-            elif not (strong or len(common)>=2 and (lexical>=7 or len(common)==len(words) or semantic>.42)
+            elif not (strong or len(common & synonyms)>=2 or len(common)>=2 and (lexical>=7 or len(common)==len(words) or semantic>.42)
                       or len(common)==1 and (len(words)==1 or semantic>.52)
                       and weights[next(iter(common))]>=min(4,1+math.log((count+1)/2))):
                 return 0

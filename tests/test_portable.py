@@ -10,6 +10,8 @@ from unittest.mock import patch
 import docker_sources
 import install
 import services
+import portable_vectors
+import intelligence
 from runtime_paths import data_dir, project_path
 from other_sources import _workspace
 import storage
@@ -53,6 +55,29 @@ class Portable(unittest.TestCase):
                 args=json.loads(files[install.AGY])['mcpServers']['shiyi']['args']
                 self.assertEqual(args[:3],['exec','-i','ai-memory'])
                 self.assertEqual(args[-1],'/app/memory_mcp.py')
+
+    def test_sparse_vectors(self):
+        encode=portable_vectors.encode
+        scores=portable_vectors.cosine(encode('database backup'),{
+            'match':encode('请检查数据库备份'),'unrelated':encode('Windows 更新失败'),
+            'old':b'\x00legacy'})
+        self.assertGreater(scores['match'],0.2)
+        self.assertNotIn('unrelated',scores)
+        self.assertNotIn('old',scores)
+
+    def test_portable_recall_retains_sharing(self):
+        with tempfile.TemporaryDirectory() as d,patch.multiple(storage,BASE=Path(d),DB=Path(d)/'db'),patch('vectors.library',return_value=None):
+            storage.init()
+            item=dict(id='q',project='/code',version='1',
+                load=lambda:[dict(role='user',text='如何进行数据库备份？',ts=100)])
+            storage.sync(providers={'codex':lambda home:[item]})
+            intelligence.maintain()
+            self.assertEqual(storage.stats()['vectors'],1)
+            self.assertTrue(intelligence.recall('database backup','/code'))
+            storage.update_thread(dict(id=storage.identity('codex','q'),shared=False))
+            self.assertFalse(intelligence.recall('database backup','/code'))
+            intelligence.maintain()
+            self.assertEqual(storage.stats()['vectors'],0)
 
     def test_read_only_allowlist(self):
         with tempfile.TemporaryDirectory() as d:
