@@ -3,7 +3,7 @@ import json
 import os
 import sys
 import time
-from urllib.parse import unquote
+from runtime_paths import project_path
 import intelligence
 import storage
 
@@ -26,10 +26,7 @@ def handle(source,event):
         return {}
     if not native or not prompt or not storage.DB.is_file():
         return {}
-    project=project or ''
-    if project.startswith('file://'):
-        project=unquote(project[7:])
-    project=project.rstrip('/')
+    project=project_path(project)
     prompt=storage.redact(prompt[:8000])
     session=storage.identity(source,native)
     fingerprint=storage.identity(project,prompt)
@@ -62,4 +59,4 @@ if __name__=='__main__':
         result=handle(sys.argv[1],json.loads(sys.stdin.buffer.read(2**20)))
     except Exception:
         result={}
-    print(json.dumps(result,ensure_ascii=False))
+    sys.stdout.buffer.write((json.dumps(result,ensure_ascii=False)+'\n').encode('utf-8'))

@@ -10,7 +10,7 @@ from install import AGY, URL, ARGS, PY, CODEX, config_changes
 
 def check(config,source):
     assert config['command']==PY and config['args']==ARGS and not config.get('disabled')
-    proc=subprocess.Popen([PY,*ARGS],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+    proc=subprocess.Popen([PY,*ARGS],stdin=subprocess.PIPE,stdout=subprocess.PIPE,encoding='utf-8')
     def rpc(method,params,req_id=1):
         message={'jsonrpc':'2.0','method':method,'params':params}
         if req_id is not None:
@@ -58,7 +58,7 @@ def main():
         assert CODEX.exists() and not any(path==CODEX for path,_,_ in config_changes())
         print('Codex CLI unavailable. Checking the installed config and stdio script only.')
         check(dict(command=PY,args=ARGS),'antigravity')
-    check(json.loads(AGY.read_text())['mcpServers']['shiyi'],'codex')
+    check(json.loads(AGY.read_text(encoding='utf-8'))['mcpServers']['shiyi'],'codex')
     client=build_opener(ProxyHandler({}))
     with client.open(URL+'/api/status',timeout=4) as res:
         data=json.load(res)

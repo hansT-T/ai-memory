@@ -143,6 +143,6 @@ class AutoMemory(unittest.TestCase):
             for path,_,after in install.config_changes():
                 path.write_bytes(after)
             self.assertFalse(list(install.config_changes()))
-        self.assertTrue(rules.read_text().startswith('user instructions'))
+        self.assertTrue(rules.read_text(encoding='utf-8').startswith('user instructions'))
         for f in (codex,agy):
-            self.assertIn('existing',json.loads((f.parent/'hooks.json').read_text()))
+            self.assertIn('existing',json.loads((f.parent/'hooks.json').read_text(encoding='utf-8')))

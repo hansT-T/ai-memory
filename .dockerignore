@@ -1,0 +1,17 @@
+**
+!main.py
+!web.py
+!storage.py
+!runtime_paths.py
+!codex_source.py
+!other_sources.py
+!intelligence.py
+!vectors.py
+!memory_mcp.py
+!recall_hook.py
+!static/
+static/*
+!static/index.html
+!static/app.js
+!static/style.css
+!static/mark.svg

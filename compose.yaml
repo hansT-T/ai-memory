@@ -1,0 +1,28 @@
+services:
+  ai-memory:
+    build:
+      context: .
+      args:
+        APP_UID: "${AI_MEMORY_UID:-1000}"
+        APP_GID: "${AI_MEMORY_GID:-1000}"
+    container_name: ai-memory
+    environment:
+      AI_MEMORY_HISTORY_HOME: /imports
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:17863:17863"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - memory:/data
+      - type: bind
+        source: ./imports
+        target: /imports
+        read_only: true
+        bind:
+          create_host_path: true
+volumes:
+  memory:

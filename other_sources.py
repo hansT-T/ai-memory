@@ -9,7 +9,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from runtime_paths import project_path
 
 
 def _string(value):
@@ -30,17 +30,9 @@ def _workspace(value):
     else:
         candidates = [raw]
     for item in candidates:
-        path = _string(item)
-        if path.startswith("file:"):
-            try:
-                uri = urlsplit(path)
-            except ValueError:
-                continue
-            if uri.netloc not in ("", "localhost"):
-                continue
-            path = unquote(uri.path)
-        if "\0" not in path and Path(path).is_absolute():
-            return str(Path(path))
+        path = project_path(_string(item))
+        if path:
+            return path
     return ""
 
 

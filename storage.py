@@ -9,9 +9,10 @@ import re
 import sqlite3
 import time
 import uuid
+from runtime_paths import data_dir, history_home, project_path
 
 SOURCES = ('codex', 'antigravity')
-BASE = Path(os.environ.get('SHIYI_HOME', Path.home() / 'Library/Application Support/Shiyi'))
+BASE = data_dir()
 DB = BASE / 'library.sqlite3'
 INDEX_VERSION = '3:'
 SCHEMA = """
@@ -81,11 +82,13 @@ def connect():
 
 def init():
     BASE.mkdir(mode=0o700, parents=True, exist_ok=True)
-    BASE.chmod(0o700)
+    if os.name!='nt' and BASE not in (Path.home(),Path(BASE.anchor)):
+        BASE.chmod(0o700)
     with connect() as db:
         db.execute('PRAGMA journal_mode=WAL')
         db.executescript(SCHEMA)
-    DB.chmod(0o600)
+    if os.name!='nt':
+        DB.chmod(0o600)
 
 def number(v):
     try:
@@ -102,7 +105,7 @@ def sync(home=None, providers=None):
         from codex_source import discover
         from other_sources import agy_discover
         providers = {'codex':discover, 'antigravity':agy_discover}
-    home = home or Path.home()
+    home = home or history_home()
     errors, changed = [], 0
     for source, provider in providers.items():
         seen = set()
@@ -131,7 +134,7 @@ def sync(home=None, providers=None):
                     continue
                 title = redact(item.get('title')) or next(r[4] for r in data if r[2]=='user').splitlines()[0]
                 title = ' '.join(title.split())[:220]
-                proj = str(item.get('project') or '').replace('\x00','').rstrip('/')
+                proj = project_path(item.get('project'))
                 updated = max(row[3] for row in data) or number(item.get('updated')) or time.time()
                 with connect() as db:
                     db.execute('INSERT OR IGNORE INTO prefs(id) VALUES (?)', (sid,))
@@ -315,6 +318,7 @@ def edit_memory(args):
             if not body:
                 raise ValueError('请填写记忆内容')
             project=string(args.get('project',''),4096)
+            project=project_path(project) or project
             tid=args.get('thread_id') or (old['thread_id'] if old else None)
             if tid and not db.execute('SELECT 1 FROM threads WHERE id=?',(string(tid),)).fetchone():
                 if not old or old['thread_id']!=tid:

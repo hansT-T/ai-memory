@@ -28,3 +28,8 @@ __pycache__/
 .DS_Store
 .vscode/
 .idea/
+
+# Docker host paths and private imports
+imports/
+compose.override.yaml
+compose.sources.json

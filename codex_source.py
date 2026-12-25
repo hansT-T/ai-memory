@@ -5,6 +5,7 @@ import json
 import math
 import re
 import sqlite3
+from runtime_paths import project_path
 from collections import Counter
 from contextlib import closing
 from datetime import datetime, timezone
@@ -275,9 +276,7 @@ def discover(home: Path):
     for sid, meta in sessions.items():
         if sid in excluded:
             continue
-        project = _text(meta.get("cwd"))
-        if "\0" in project or not Path(project).is_absolute():
-            project = ""
+        project = project_path(_text(meta.get("cwd")))
         first = _user(meta.get("first_user_message"))
         title = _user(meta.get("name")) or _user(names.get(sid)) or _user(meta.get("title")) or first[:100]
         created = _ts(meta.get("created_at") or meta.get("timestamp"))

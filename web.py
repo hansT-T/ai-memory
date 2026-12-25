@@ -123,10 +123,11 @@ class Handler(BaseHTTPRequestHandler):
 
     do_POST=do_GET
 
-def serve():
+def serve(host='127.0.0.1', port=PORT):
     os.umask(0o077)
-    storage.init()
-    with ThreadingHTTPServer(('127.0.0.1',PORT),Handler) as srv:
+    with ThreadingHTTPServer((host,port),Handler) as srv:
+        storage.init()
+        print('ai-memory http://127.0.0.1:%d/' % srv.server_port, flush=True)
         threading.Thread(target=periodic,daemon=True).start()
         srv.serve_forever()
 

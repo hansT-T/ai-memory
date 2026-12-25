@@ -2,19 +2,18 @@
 import json
 import os
 from pathlib import Path
-import shlex
 import subprocess
 import tempfile
 import time
 from unittest.mock import patch
 
 import storage
-from install import APP,AGY,CODEX,PY
+from install import APP,AGY,CODEX,PY,command_line
 
 
 def main():
-    codex=json.loads((CODEX.parent/'hooks.json').read_text())
-    agy=json.loads((AGY.parent/'hooks.json').read_text())
+    codex=json.loads((CODEX.parent/'hooks.json').read_text(encoding='utf-8'))
+    agy=json.loads((AGY.parent/'hooks.json').read_text(encoding='utf-8'))
     cmds=[h['command'] for g in codex['hooks']['UserPromptSubmit'] for h in g['hooks'] if 'command' in h]
     commands={'codex':cmds,'antigravity':[agy['shiyi-recall']['PreInvocation'][0]['command']]}
     with tempfile.TemporaryDirectory() as folder,patch.multiple(storage,BASE=Path(folder),DB=Path(folder)/'library.sqlite3'):
@@ -41,13 +40,13 @@ print(storage.stats()['vectors'])"""
             print('No local Chinese sentence vectors available, testing keyword fallback.')
         for source,other in [('codex','antigravity'),('antigravity','codex')]:
             cmd=[PY,'-E','-s','-B',str(APP/'recall_hook.py'),source]
-            assert sum(shlex.split(c)==cmd for c in commands[source])==1
+            assert commands[source].count(command_line(cmd))==1
             query='如何优化 OrionQueue 的延迟？'
             event=(dict(hook_event_name='UserPromptSubmit',prompt=query,cwd='/test',session_id=source+'_0')
                    if source=='codex' else dict(hookEventName='PreInvocation',lastUserInput=query,
                          workspacePaths=['/test'],conversationId=source+'_0',invocationNum=0))
             def send():
-                return json.loads(subprocess.check_output(cmd,env=env,input=json.dumps(event),text=True,timeout=4))
+                return json.loads(subprocess.check_output(cmd,env=env,input=json.dumps(event),encoding="utf-8",timeout=4))
             start=time.monotonic()
             reply=send()
             assert other+'_0' in str(reply) and source+'_0' not in str(reply)
