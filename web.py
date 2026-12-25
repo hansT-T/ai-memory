@@ -1,0 +1,134 @@
+"""Local-only web service and incremental indexing worker."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import threading
+from urllib.parse import parse_qs, urlsplit
+
+import storage
+import intelligence
+
+PORT=17863
+STATIC=Path(__file__).resolve().parent/'static'
+ASSETS={'/':('index.html','text/html'),'/app.js':('app.js','text/javascript'),
+        '/style.css':('style.css','text/css'),'/mark.svg':('mark.svg','image/svg+xml')}
+busy = threading.Lock()
+failure = None
+
+def index():
+    global failure
+    try:
+        storage.sync()
+        intelligence.maintain()
+        failure = None
+    except Exception as exc:
+        failure = '同步失败 ('+type(exc).__name__+')'
+        print(failure, file=sys.stderr, flush=True)
+    finally:
+        busy.release()
+
+def start_index():
+    if busy.acquire(blocking=False):
+        threading.Thread(target=index,daemon=True).start()
+
+def periodic():
+    while True:
+        start_index()
+        threading.Event().wait(60)
+
+class Handler(BaseHTTPRequestHandler):
+    server_version='ai-memory'
+    sys_version=''
+    timeout=10
+
+    def log_message(self,*args):
+        # No URL, search term, project or conversation content in service logs.
+        pass
+
+    def reply(self,code,data,mime='application/json'):
+        if not isinstance(data,bytes):
+            data=json.dumps(data,ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header('Content-Type',mime+'; charset=utf-8')
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('X-Frame-Options','DENY')
+        self.send_header('Cache-Control','no-store')
+        self.send_header('Cross-Origin-Resource-Policy','same-origin')
+        self.send_header('Referrer-Policy','no-referrer')
+        self.send_header('Content-Security-Policy',"default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; img-src 'self'; connect-src 'self'")
+        self.send_header('Content-Length',str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def dispatch(self):
+        port=self.server.server_port
+        host=self.headers.get('Host','')
+        if host not in ('127.0.0.1:'+str(port),'localhost:'+str(port)):
+            return self.reply(403,{'error':'仅支持本机访问'})
+        origin=self.headers.get('Origin')
+        if (origin and origin!='http://'+host) or self.headers.get('Sec-Fetch-Site','') not in ('','none','same-origin'):
+            return self.reply(403,{'error':'来源不受信任'})
+        url=urlsplit(self.path)
+        path=url.path
+        if self.command=='POST':
+            if self.headers.get('X-Requested-With')!='local-memory' or self.headers.get_content_type()!='application/json':
+                return self.reply(403,{'error':'请求格式不受支持'})
+            size=int(self.headers.get('Content-Length','0'))
+            if size<1 or size>512000:
+                return self.reply(413,{'error':'内容过长或为空'})
+            body=json.loads(self.rfile.read(size))
+            if not isinstance(body,dict):
+                raise ValueError('请求内容错误')
+            if path=='/api/thread':
+                return self.reply(200,storage.update_thread(body))
+            if path=='/api/memory':
+                return self.reply(200,storage.edit_memory(body))
+            if path=='/api/options':
+                return self.reply(200,storage.configure(body))
+            if path=='/api/sync':
+                start_index()
+                return self.reply(200,{'ok':True})
+        elif path in ASSETS:
+            name,mime=ASSETS[path]
+            return self.reply(200,(STATIC/name).read_bytes(),mime)
+        else:
+            args={k:v[-1] for k,v in parse_qs(url.query,keep_blank_values=True,max_num_fields=16).items()}
+            if path=='/api/status':
+                d=storage.stats()
+                if failure:
+                    d['errors'].append(failure)
+                return self.reply(200,dict(d,syncing=busy.locked()))
+            if path=='/api/threads':
+                return self.reply(200,storage.threads(args))
+            if path=='/api/thread':
+                return self.reply(200,storage.thread(args.get('id','')))
+            if path=='/api/memories':
+                return self.reply(200,storage.memories(args))
+        self.reply(404,{'error':'找不到页面'})
+
+    def do_GET(self):
+        try:
+            self.dispatch()
+        except (ConnectionError, TimeoutError):
+            return
+        except KeyError as exc:
+            self.reply(404,{'error':exc.args[0]})
+        except (ValueError,TypeError,RecursionError) as exc:
+            self.reply(400,{'error':str(exc)[:100] if isinstance(exc,ValueError) else '请求格式错误'})
+        except (OSError,sqlite3.Error):
+            self.reply(500,{'error':'本地数据访问失败，请重试'})
+
+    do_POST=do_GET
+
+def serve():
+    os.umask(0o077)
+    storage.init()
+    with ThreadingHTTPServer(('127.0.0.1',PORT),Handler) as srv:
+        threading.Thread(target=periodic,daemon=True).start()
+        srv.serve_forever()
+
+if __name__=='__main__':
+    serve()

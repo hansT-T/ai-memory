@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>ai-memory · 本地对话与记忆</title>
+  <link rel="icon" type="image/svg+xml" href="/mark.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <symbol id="i-chats" viewBox="0 0 24 24"><path d="M4 15.5v4.8l4.9-3.2H16a3 3 0 0 0 3-3V6.5a3 3 0 0 0-3-3H6a3 3 0 0 0-3 3v6.7q0 1.3 1 2.3ZM7.4 8.4H15m-7.6 4h4.7"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 2.7 2.95 6 6.65.95-4.8 4.7 1.14 6.58L12 17.8l-5.94 3.13 1.14-6.58-4.8-4.7 6.65-.95Z"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M5 18V5.8A2.8 2.8 0 0 1 7.8 3H19v13H7.5a2.5 2.5 0 0 0 0 5H19m-1-5v5M10 3v7l2.2-1.7 2.3 1.7V3"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.2"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M2.5 6a2 2 0 0 1 2-2H10l2 2.5h7.5a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2ZM3 10h18"/></symbol>
+    <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M21 5v5h-5M3 19v-5h5M4 9a8.5 8.5 0 0 1 16.5 1M3.5 14A8.5 8.5 0 0 0 20 15"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M3 5h18M3 12h18M3 19h18"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="m11 5-7 7 7 7m-7-7h16"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="12" height="12" rx="2.3"/><path d="M5.5 15.5h-.1a2 2 0 0 1-2-2V5.4a2 2 0 0 1 2-2h8.1a2 2 0 0 1 2 2v.1"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21V5a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v16l7-4 7 4ZM9 9h6m-3-3v6"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="m4 15 11-11a2.7 2.7 0 0 1 4 4L8 19l-5 1Zm9-9 4 4m-4 10h7"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M9 5V3h6v2M5 6l1 14h12l1-14M10 10v6m4-6v6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.6 7.6 0 0 1 15 0Z"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-5m0-3v-.2"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M3 6h18M6 12h12m-9 6h6"/></symbol>
+    <symbol id="i-codex" viewBox="0 0 24 24"><path d="M7 4h10l5 8-5 8H7l-5-8Z" stroke-width="2.1"/><path d="m8.5 9.2 3 2.8-3 2.8m5 .2h2.4" stroke-width="2"/></symbol>
+    <symbol id="i-antigravity" viewBox="0 0 24 24"><path d="M2.2 18.5C8.1 17.8 8 5 12 5s3.9 12.8 9.8 13.5" stroke="#4c83e9" stroke-width="4"/><path d="M2.2 18.5c2.3-.3 3.8-2.5 5-5.1" stroke-width="4" stroke="#24a374"/><path d="M12 5c3.5 0 3.9 9.5 7.7 12.6" stroke="#e65546" stroke-width="4"/><path d="M17.1 14.1c1.1 2.3 2.5 4.1 4.7 4.4" stroke="#ecac30" stroke-width="4"/></symbol>
+  </svg>
+  <main id="workspace">
+    <button id="scrim" aria-label="收起侧边栏" tabindex="-1"></button>
+    <aside id="sidebar" aria-label="导航">
+      <header class="brand"><img src="/mark.svg" alt="" width="34" height="34"><h1>ai-memory</h1><button class="icon-button drawer" id="close-nav" aria-label="收起侧边栏" data-icon="close"></button></header>
+      <nav id="views" aria-label="浏览"></nav>
+      <section><h3>来源</h3><nav id="sources" aria-label="按来源筛选"></nav></section>
+      <section class="projects">
+        <h3>项目<button class="icon-button tiny" id="find-project" aria-label="查找项目" title="查找项目" data-icon="search"></button></h3>
+        <input id="project-query" type="search" aria-label="查找项目" placeholder="搜索项目路径" hidden>
+        <nav id="projects" aria-label="按项目筛选"></nav>
+      </section>
+      <footer>
+        <button id="sync" class="button"><span data-icon="rotate"></span><span id="sync-label">同步对话</span></button>
+        <button id="sync-status" title="自动记忆与同步设置"></button>
+      </footer>
+    </aside>
+    <section id="browser" aria-label="列表">
+      <header class="list-head">
+        <div class="row">
+          <button class="icon-button drawer" id="open-nav" aria-label="打开侧边栏" data-icon="menu"></button>
+          <h2 id="list-title">全部对话</h2>
+          <span id="count"></span>
+          <button id="new-memory" class="icon-button" aria-label="新建记忆" title="新建记忆" data-icon="plus"></button>
+        </div>
+        <div class="search-box">
+          <span data-icon="search"></span>
+          <input id="search" placeholder="搜索对话内容" aria-label="搜索对话内容" autocomplete="off" type="search" spellcheck="false" maxlength="200">
+          <kbd id="shortcut">/</kbd>
+          <button id="clear" class="icon-button tiny" aria-label="清空搜索" data-icon="close" hidden></button>
+        </div>
+        <div id="filters"></div>
+      </header>
+      <div id="list" tabindex="-1"></div>
+    </section>
+    <section id="reader" aria-label="详情">
+      <header id="detail-head"></header>
+      <div id="messages" tabindex="0"></div>
+    </section>
+  </main>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <form id="form">
+      <header class="row"><h2 id="dialog-title"></h2><button id="close-dialog" class="icon-button" type="button" aria-label="关闭" data-icon="close"></button></header>
+      <div id="fields"></div>
+      <p id="form-error" role="alert" hidden></p>
+      <footer id="actions"></footer>
+    </form>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

@@ -1,0 +1,30 @@
+# Local conversation data, configuration, logs and backups
+*.sqlite*
+*.db
+*.db-*
+*.jsonl
+*.log
+*.bak
+*.plist
+.env
+.env.*
+*.key
+*.pem
+backups/
+Shiyi/
+.codex/
+.gemini/
+hooks.json
+mcp_config.json
+config.toml
+
+# Generated and machine-specific files
+*.dylib
+*.o
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.DS_Store
+.vscode/
+.idea/
