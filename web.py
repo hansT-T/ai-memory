@@ -10,10 +10,12 @@ from urllib.parse import parse_qs, urlsplit
 
 import storage
 import intelligence
+import ai_jobs
 
 PORT=17863
 STATIC=Path(__file__).resolve().parent/'static'
-ASSETS={'/':('index.html','text/html'),'/app.js':('app.js','text/javascript'),
+ASSETS={'/ai':('ai.html','text/html'),'/ai.js':('ai.js','text/javascript'),'/ai.css':('ai.css','text/css'),
+        '/':('index.html','text/html'),'/app.js':('app.js','text/javascript'),
         '/style.css':('style.css','text/css'),'/mark.svg':('mark.svg','image/svg+xml')}
 busy = threading.Lock()
 failure = None
@@ -23,6 +25,9 @@ def index():
     try:
         storage.sync()
         intelligence.maintain()
+        with storage.connect() as db:
+            ai_jobs.enqueue_due(db)
+        ai_jobs.wake.set()
         failure = None
     except Exception as exc:
         failure = '同步失败 ('+type(exc).__name__+')'
@@ -82,6 +87,8 @@ class Handler(BaseHTTPRequestHandler):
             body=json.loads(self.rfile.read(size))
             if not isinstance(body,dict):
                 raise ValueError('请求内容错误')
+            if path=='/api/ai':
+                return self.reply(200,ai_jobs.action(body))
             if path=='/api/thread':
                 return self.reply(200,storage.update_thread(body))
             if path=='/api/memory':
@@ -96,6 +103,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200,(STATIC/name).read_bytes(),mime)
         else:
             args={k:v[-1] for k,v in parse_qs(url.query,keep_blank_values=True,max_num_fields=16).items()}
+            if path=='/api/ai':
+                return self.reply(200,ai_jobs.dashboard())
             if path=='/api/status':
                 d=storage.stats()
                 if failure:
@@ -129,6 +138,8 @@ def serve(host='127.0.0.1', port=PORT):
         storage.init()
         print('ai-memory http://127.0.0.1:%d/' % srv.server_port, flush=True)
         threading.Thread(target=periodic,daemon=True).start()
+        if os.environ.get('AI_MEMORY_EXTERNAL_WORKER')!='1':
+            threading.Thread(target=ai_jobs.worker,daemon=True).start()
         srv.serve_forever()
 
 if __name__=='__main__':

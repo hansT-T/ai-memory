@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>AI 记忆管理 · ai-memory</title>
+  <link rel="icon" href="/mark.svg">
+  <link rel="stylesheet" href="/ai.css">
+  <script src="/ai.js" defer></script>
+</head>
+<body>
+  <header><div><a href="/"><img src="/mark.svg" alt="" width="30" height="30">ai-memory</a><a href="/">返回对话 ↗</a></div></header>
+  <main>
+    <section id="heading"><div><h1>AI 记忆管理</h1><p>检查模型的提炼结果，决定哪些内容值得长期保留。</p></div>
+      <button id="refresh">刷新</button></section>
+    <div id="metrics"></div>
+    <div id="notices"></div>
+    <nav id="tabs" aria-label="管理视图"></nav>
+    <div id="filters">
+      <input type="search" placeholder="搜索标题或内容" id="q" aria-label="搜索标题或内容">
+      <select id="project" aria-label="项目"></select>
+      <select id="source" aria-label="来源"><option value="">所有来源</option><option value="codex">Codex</option><option value="antigravity">Antigravity</option></select>
+      <select id="status" aria-label="状态"></select>
+    </div>
+    <div id="actions"></div>
+    <div id="content"></div>
+    <p id="feedback" role="status" hidden></p>
+    <dialog id="confirm"><h2 id="confirm-title"></h2><p id="confirm-text"></p><form method="dialog"><button value="cancel">取消</button><button class="primary" value="ok">确认</button></form></dialog>
+  </main>
+</body>
+</html>

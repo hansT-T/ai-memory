@@ -570,6 +570,14 @@ async function show(row) {
           note.append(draw('p','',version.body),button('v'+version.revision+' · '+time(version.stamp,true)+' · 查看来源',()=>{
             resetView(); renderNav(); refresh(version.tid);
           },'link'));
+          if (row.shared && version.body!==row.body) {
+            note.append(button('恢复此版本',()=>{
+              modal('恢复记忆版本',[draw('p','',version.body),draw('p','hint','将新增一个版本并锁定，后续自动提炼不会覆盖它。')],'确认恢复',async()=>{
+                await api('ai',{op:'rollback',id:row.id,revision:version.revision});
+                await refresh(row.id);
+              });
+            },'link'));
+          }
           info.append(note);
         }
         content.append(info);

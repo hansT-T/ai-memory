@@ -124,7 +124,8 @@ def agy_discover(home: Path):
             path = logs / name
             try:
                 stat = path.stat()
-                reader = partial(_messages, path, stat.st_mtime)
+                # Copying an old log changes mtime. It cannot attest to a new conversation.
+                reader = partial(_messages, path, 0)
                 with closing(reader()) as messages:
                     first = next(messages, None)
             except OSError:
@@ -136,6 +137,6 @@ def agy_discover(home: Path):
             signature = (name, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns,
                          stat.st_size, title, project)
             version = hashlib.sha256(json.dumps(signature).encode()).hexdigest()
-            yield {"id": sid, "version": version, "title": title,
+            yield {"id": sid, "version": version, "title": title, "updated": stat.st_mtime,
                    "project": project, "load": reader}
             break

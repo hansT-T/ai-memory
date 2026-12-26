@@ -1,4 +1,7 @@
 **
+!ai_store.py
+!ai_jobs.py
+!model_runner.py
 !main.py
 !web.py
 !storage.py
@@ -16,3 +19,6 @@ static/*
 !static/app.js
 !static/style.css
 !static/mark.svg
+!static/ai.html
+!static/ai.css
+!static/ai.js

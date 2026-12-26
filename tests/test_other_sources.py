@@ -94,6 +94,7 @@ class AntigravityTests(unittest.TestCase):
         self.assertEqual([m["text"] for m in b["load"]()], ["b"])
         messages = list(a["load"]())
         self.assertEqual([m["text"] for m in messages], ["a", "answer"])
+        self.assertEqual(messages[0]["ts"], 0)
         self.assertEqual(messages[1]["ts"], 1735689600.0)
         self.assertEqual(self.db.read_bytes(), b"broken")
 

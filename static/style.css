@@ -191,3 +191,6 @@ input[type=checkbox]{accent-color:var(--green);width:15px;height:15px}
 .versions summary{cursor:pointer}
 .versions>div{padding:12px;border-bottom:1px solid #e2e9e4;overflow-wrap:anywhere}
 .versions p{white-space:pre-wrap;margin:4px 0}
+
+.ai-link{display:flex;align-items:center;text-decoration:none;margin-top:2px}
+.ai-link .icon{color:var(--green)}

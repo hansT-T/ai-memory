@@ -70,7 +70,7 @@ class SharedMemoryTests(unittest.TestCase):
         def rpc(method,params,ident=2):
             return handle(dict(jsonrpc='2.0',id=ident,method=method,params=params))['result']
         self.assertEqual(rpc('initialize',dict(protocolVersion='2024-11-05'))['protocolVersion'],'2024-11-05')
-        self.assertEqual(len(rpc('tools/list',{})['tools']),7)
+        self.assertEqual(len(rpc('tools/list',{})['tools']),13)
         self.assertIsNone(handle(dict(jsonrpc='2.0',method='notifications/initialized')))
         req=dict(name='save_memory',arguments=dict(title='决策',body='默认禁用 HTTP',project='/code/codex'))
         mid=json.loads(rpc('tools/call',req)['content'][0]['text'])['id']

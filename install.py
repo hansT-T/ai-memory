@@ -27,8 +27,8 @@ CODEX=HOME/'.codex/config.toml'
 AGY=HOME/'.gemini/config/mcp_config.json'
 ARGS=['-E','-s','-B',str(APP/'memory_mcp.py')]
 URL='http://127.0.0.1:17863'
-APPS=['runtime_paths.py','main.py','intelligence.py','vectors.py','portable_vectors.py','recall_hook.py','codex_source.py','other_sources.py','storage.py','web.py','memory_mcp.py',
-      'static/index.html','static/app.js','static/style.css','static/mark.svg']
+APPS=['ai_jobs.py','ai_store.py','model_runner.py','runtime_paths.py','main.py','intelligence.py','vectors.py','portable_vectors.py','recall_hook.py','codex_source.py','other_sources.py','storage.py','web.py','memory_mcp.py',
+      'static/ai.html','static/ai.css','static/ai.js','static/index.html','static/app.js','static/style.css','static/mark.svg']
 
 def put(path,content,previous=None):
     if path.is_symlink():

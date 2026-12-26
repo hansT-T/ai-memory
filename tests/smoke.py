@@ -50,12 +50,26 @@ def verify():
     assert data['automatic']==1,data
     assert get('threads?q=OrionQueue')['total']==1
     assert get('threads?q=PostgreSQL')['items'][0]['project']==r'c:\dev\test'
+    for asset in ('ai','ai.js','ai.css'):
+        with client.open(url[:-4]+asset,timeout=4) as res:
+            assert res.status==200 and res.read()
+    panel=get('ai')
+    assert not panel['settings']['auto'] and panel['used']==0 and len(panel['jobs'])==2
+    assert panel['external']==('--docker' in sys.argv)
+    get('ai',dict(op='settings',values=dict(paused=True)))
+    tid=panel['jobs'][0]['id']
+    get('ai',dict(op='queue',ids=[tid]))
+    assert any(j['id']==tid and j['status']=='queued' for j in get('ai')['jobs'])
+    get('ai',dict(op='cancel',id=tid))
+    assert get('ai')['used']==0
+    if '--docker' in sys.argv:
+        subprocess.run([sys.executable,'-B','host_worker.py','--once'],check=True)
     try:
         client.open(Request(url+'status',headers={'Origin':'https://untrusted.invalid'}))
         raise AssertionError('foreign origin accepted')
     except HTTPError as err:
         assert err.code==403
-    print('HTTP, SQLite, history import, automatic memory and origin checks passed')
+    print('HTTP, SQLite, history import, memory, AI queue and origin checks passed')
 
 
 if __name__=='__main__':

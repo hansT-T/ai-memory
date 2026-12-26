@@ -4,6 +4,7 @@ import re
 import time
 from collections import Counter
 import storage
+import ai_store
 import vectors
 from portable_vectors import concepts
 
@@ -50,9 +51,14 @@ def safe(text):
     return not (OPTOUT.search(text) or UNSAFE.search(text))
 
 def learn(db):
+    # When the AI queue owns extraction, legacy threads must stay manual.
+    if ai_store.settings(db)['auto']:
+        return
     rows=db.execute("""SELECT t.id,t.project,m.seq,m.ts,m.text FROM threads t JOIN prefs p USING(id)
         JOIN messages m ON t.id=m.tid WHERE p.shared=1 AND m.role='user'
-        AND length(m.text) BETWEEN 4 AND 600 ORDER BY m.ts,t.id,m.seq""")
+        AND length(m.text) BETWEEN 4 AND 600 AND NOT EXISTS (
+          SELECT 1 FROM ai_scope s WHERE s.tid=t.id AND s.cursor>0)
+        ORDER BY m.ts,t.id,m.seq""")
     for tid,project,seq,stamp,text in rows:
         if not safe(text) or re.search(r'(^|\n)\s*[>{\["“]|例如|示例|举例|比如|假设|原文|测试用例',text):
             continue
@@ -65,6 +71,8 @@ def learn(db):
             old=db.execute("""SELECT l.*,m.body,m.thread_id FROM learned l LEFT JOIN memories m USING(id)
                               WHERE l.id=?""",(mid,)).fetchone()
             if old:
+                if db.execute('SELECT 1 FROM ai_links WHERE mid=?',(mid,)).fetchone():
+                    continue
                 if old['locked'] or (stamp,tid,seq)<=(old['stamp'],old['thread_id'],old['seq']):
                     continue
                 if old['body']==body:
@@ -97,7 +105,7 @@ def maintain():
         db.execute('BEGIN IMMEDIATE')
         if storage.options(db)['learn']:
             # Recheck on edits, pruning and share changes, not on idle timer ticks.
-            version=digest(str(list(map(tuple,db.execute(
+            version=digest(str(ai_store.settings(db)['auto'])+str(list(map(tuple,db.execute(
                 'SELECT id,version,shared FROM threads JOIN prefs USING(id) ORDER BY id')))))
             if not db.execute("SELECT 1 FROM meta WHERE key='learned_at' AND value=?",(version,)).fetchone():
                 learn(db)
@@ -195,7 +203,7 @@ def recall(query,project,client='',native=''):
             score=rank(common,same,scores.get(key,0),row['ts'])
             if score:
                 matches.append((score,row,False))
-        notes=db.execute("""SELECT m.*,t.source FROM memories m LEFT JOIN threads t ON m.thread_id=t.id
+        notes=db.execute("""SELECT m.*,t.source FROM shared_memories m LEFT JOIN threads t ON m.thread_id=t.id
               LEFT JOIN prefs p ON p.id=t.id WHERE m.shared=1 AND (m.thread_id IS NULL OR p.shared=1)
               ORDER BY m.updated DESC""")
         for row in notes:
@@ -256,4 +264,16 @@ def recall(query,project,client='',native=''):
             results.append(item)
             if len(results)==3:
                 break
+        if len(results)<3:
+            for r in db.execute('''SELECT t.id,t.source,t.project,s.summary,s.updated FROM ai_scope s
+                JOIN threads t ON t.id=s.tid JOIN prefs p USING(id)
+                WHERE t.project=? AND t.id<>? AND p.shared=1 AND s.summary<>''
+                ORDER BY s.updated DESC LIMIT 100''',(project,sid)):
+                if r['id'] in used or not safe(r['summary']):
+                    continue
+                common=words & tokens(r['summary'])
+                if rank(common,True,0,r['updated']):
+                    results.append(dict(id=r['id'],source=r['source'],project=project,summary=r['summary'][:300]))
+                    if len(results)>=3:
+                        break
         return results

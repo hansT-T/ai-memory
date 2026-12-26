@@ -30,11 +30,11 @@ def check(config,source):
         assert 'tools' in hello['capabilities']
         rpc('notifications/initialized',{},None)
         listed=rpc('tools/list',{})['tools']
-        assert len(listed)==7
+        assert len(listed)==13
         projects=call('list_projects')['projects']
         rows=call('search_history',source=source,project='*',limit=1)
         if not rows['total']:
-            print('MCP ok: 7 tools,',source,'no shared history yet, skipping conversation check')
+            print('MCP ok: 13 tools,',source,'no shared history yet, skipping conversation check')
             return
         assert projects
         r=rows['items'][0]
@@ -42,8 +42,10 @@ def check(config,source):
         result=call('read_conversation',project=r['project'],id=r['id'],limit=1)
         assert result['messages'] and result['messages'][0]['role']=='user'
         assert 'total' in call('search_memory',project=r['project'])
+        assert 'summaries' in call('get_project_context',project=r['project'])
+        assert 'memories' in call('list_pending_tasks',project=r['project'])
         assert 'items' in call('recall_context',project=r['project'],q='本地记忆检索')
-        print('MCP ok: 7 tools,',source,'shared threads',rows['total'])
+        print('MCP ok: 13 tools,',source,'shared threads',rows['total'])
     finally:
         proc.stdin.close()
         proc.wait(timeout=5)

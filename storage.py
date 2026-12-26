@@ -9,6 +9,8 @@ import re
 import sqlite3
 import time
 import uuid
+import ai_store
+from model_runner import MARKER
 from runtime_paths import data_dir, history_home, project_path
 
 SOURCES = ('codex', 'antigravity')
@@ -84,7 +86,9 @@ def init():
     BASE.mkdir(mode=0o700, parents=True, exist_ok=True)
     with connect() as db:
         db.execute('PRAGMA journal_mode=WAL')
-        db.executescript(SCHEMA)
+        db.executescript(SCHEMA+ai_store.SCHEMA)
+        ai_store.register(db)
+        db.execute("INSERT OR IGNORE INTO meta VALUES('ai_start',?)",(time.time(),))
     if os.name!='nt':
         DB.chmod(0o600)
 
@@ -128,6 +132,8 @@ def sync(home=None, providers=None):
                     text = redact(msg['text'])
                     if text:
                         data.append((sid,len(data),msg['role'],number(msg.get('ts')),text))
+                if any(row[2]=='user' and MARKER in row[4][:128] for row in data):
+                    continue
                 if not data or not any(row[2]=='user' for row in data):
                     continue
                 title = redact(item.get('title')) or next(r[4] for r in data if r[2]=='user').splitlines()[0]
@@ -148,6 +154,8 @@ def sync(home=None, providers=None):
             with connect() as db:
                 db.executemany('DELETE FROM threads WHERE id=?', [(x,) for x in versions.keys()-seen])
     with connect() as db:
+        ai_store.register(db)
+        ai_store.reconcile(db)
         db.execute("INSERT OR REPLACE INTO meta VALUES('synced_at',?)", (time.time(),))
         db.execute("INSERT OR REPLACE INTO meta VALUES('errors',?)", (json.dumps(errors[:8]),))
     return {'changed':changed, 'errors':errors}
@@ -269,6 +277,9 @@ def update_thread(args):
     if not updates:
         raise ValueError('没有要修改的内容')
     with connect() as db:
+        if updates.get('shared')==0:
+            db.execute('DELETE FROM ai_live WHERE tid=?',(sid,))
+            db.execute("UPDATE ai_jobs SET status='cancelled',lease=NULL WHERE tid=? AND status IN ('running','queued')",(sid,))
         if not db.execute('UPDATE prefs SET '+','.join(k+'=?' for k in updates)+' WHERE id=?', [*updates.values(),sid]).rowcount:
             raise KeyError('找不到会话')
     return {'ok':True,'id':sid}
@@ -283,7 +294,7 @@ def memories(args,mcp=False):
         cond.append("instr(lower(title||char(10)||body),lower(?))>0")
         params.append(q)
     if mcp:
-        cond.append("shared=1 AND (thread_id IS NULL OR EXISTS(SELECT 1 FROM prefs JOIN threads USING(id) WHERE prefs.id=memories.thread_id AND prefs.shared=1))")
+        cond.append("memories.id IN (SELECT id FROM shared_memories)")
     with connect() as db:
         rows=db.execute('SELECT memories.*,learned.revision,learned.locked FROM memories LEFT JOIN learned USING(id)'+(' WHERE '+' AND '.join(cond) if cond else '')+' ORDER BY updated DESC',params).fetchall()
         items=[view(r) for r in rows]
@@ -297,6 +308,7 @@ def memories(args,mcp=False):
 def edit_memory(args):
     sid=string(args.get('id') or '')
     with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
         old=db.execute('SELECT * FROM memories WHERE id=?',(sid,)).fetchone() if sid else None
         if sid and not old:
             raise KeyError('找不到记忆')
@@ -309,6 +321,8 @@ def edit_memory(args):
         if args.get('delete') is True:
             if not sid:
                 raise ValueError('请指定记忆')
+            db.execute('DELETE FROM ai_links WHERE mid=?',(sid,))
+            db.execute('DELETE FROM proposals WHERE target=?',(sid,))
             db.execute('DELETE FROM revisions WHERE id=?',(sid,))
             db.execute('DELETE FROM memories WHERE id=?',(sid,))
         else:
@@ -323,6 +337,14 @@ def edit_memory(args):
                 if not old or old['thread_id']!=tid:
                     raise KeyError('来源会话不存在')
             sid = sid or uuid.uuid4().hex
+            if old and body!=old['body']:
+                learned=db.execute('SELECT * FROM learned WHERE id=?',(sid,)).fetchone()
+                if learned:
+                    revision=learned['revision']+1
+                    now=time.time()
+                    db.execute('UPDATE learned SET revision=?,stamp=? WHERE id=?',(revision,now,sid))
+                    db.execute('INSERT INTO revisions VALUES(?,?,?,?,?,?)',
+                               (sid,revision,tid,learned['seq'],now,body))
             db.execute('INSERT OR REPLACE INTO memories VALUES(?,?,?,?,?,?,?)',
                        (sid,title or body.splitlines()[0][:90],body,project,time.time(),flag(args.get('shared',True)),tid))
     return {'ok':True,'id':sid}
