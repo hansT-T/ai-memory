@@ -1,4 +1,6 @@
 **
+!workspace.py
+!coding_store.py
 !chat_runner.py
 !chat_store.py
 !chat_worker.py

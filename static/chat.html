@@ -48,6 +48,9 @@
       <div id="dock">
         <div id="notice" role="status" hidden></div>
         <div class="options">
+          <select id="workspace-select" aria-label="工作目录"><option value="">纯聊天</option></select>
+          <button id="diff" type="button" hidden>Git Diff</button>
+          <button id="work-help" type="button">项目授权</button>
           <label id="fork-box" hidden><input type="checkbox" id="fork">创建 Codex 原生分支</label>
           <label id="notes-box" hidden><input type="checkbox" id="notes">带上项目记忆</label>
           <span id="context"></span>
@@ -63,7 +66,7 @@
             <button id="stop" class="button" hidden>停止生成</button>
           </div>
         </section>
-        <div class="disclaimer">仅文本对话 · 使用所选账号额度 · 不执行终端命令</div>
+        <div class="disclaimer" id="disclaimer">仅文本对话 · 使用所选账号额度 · 不执行终端命令</div>
       </div>
     </section>
   </main>

@@ -146,7 +146,7 @@ class Handler(BaseHTTPRequestHandler):
         last=0
         while True:
             answer=row['answer']
-            if answer!=before or row['status'] not in chat_store.ACTIVE or time.monotonic()-last>5:
+            if answer!=before or row['status'] not in ('running','queued') or time.monotonic()-last>5:
                 offset=len(before.encode('utf-16-le'))//2 if before and answer.startswith(before) else 0
                 chunk=answer[len(before):] if offset else answer
                 data=dict(status=row['status'],offset=offset,text=chunk,error=row['error'],mode=row['mode'])
@@ -154,7 +154,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.flush()
                 before=answer
                 last=time.monotonic()
-            if row['status'] not in chat_store.ACTIVE:
+            if row['status'] not in ('running','queued'):
                 return
             time.sleep(.14)
             try:

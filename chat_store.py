@@ -6,6 +6,7 @@ import uuid
 
 import storage
 import chat_runner as runner
+import coding_store as coding
 
 SCHEMA="""
 CREATE TABLE IF NOT EXISTS web_chats(
@@ -25,8 +26,9 @@ CREATE TABLE IF NOT EXISTS web_models(
  source TEXT PRIMARY KEY,models TEXT,error TEXT,stamp REAL,status TEXT);
 CREATE INDEX IF NOT EXISTS by_web_status ON web_turns(status,stamp);
 """
+SCHEMA+=coding.SCHEMA
 TURN_FIELDS='id,seq,source,model,question,answer,status,error,stamp,mode,notes'
-ACTIVE=('queued','running')
+ACTIVE=('queued','running','approval')
 
 
 def uid():
@@ -85,11 +87,15 @@ def create(db,a):
 
 def detail(cid):
     with storage.connect() as db:
+        recover(db)
+        db.commit()
         db.execute('BEGIN')
         c=dict(get(db,cid))
         if c['parent'] and not db.execute("SELECT 1 FROM web_chats WHERE id=?",(c['parent'],)).fetchone():
             c['parent']=''
         c['turns']=[dict(t) for t in db.execute('SELECT '+TURN_FIELDS+' FROM web_turns WHERE chat=? ORDER BY seq',(cid,))]
+        for t in c['turns']:
+            coding.details(db,t)
         c['seed']=None
         if c['tid']:
             try:
@@ -107,6 +113,7 @@ def detail(cid):
 
 def recover(db):
     now=time.time()
+    coding.recover(db,now)
     db.execute("""UPDATE web_turns SET status='failed',error='服务中断或宿主机未连接，请重试',
                    lease=NULL WHERE (status='running' AND heartbeat<?)
                    OR (status='queued' AND heartbeat<?)""",(now-100,now-600))
@@ -123,7 +130,7 @@ def overview(q=''):
                    FROM web_chats c WHERE instr(lower(title||project),lower(?)) OR EXISTS(
                    SELECT 1 FROM web_turns WHERE chat=c.id AND instr(lower(question||answer),lower(?)))
                    ORDER BY c.updated DESC""",(storage.string(q,200),q))]
-        return dict(items=items,sources=models)
+        return dict(items=items,sources=models,workspaces=coding.roots(db))
 
 
 def refresh_models(db,force):
@@ -168,6 +175,11 @@ def submit(db,a):
         raise ValueError('来源项目已变更，请从历史重新创建分支')
     use_notes=bool(c['project'] and storage.flag(a.get('notes',False)))
     fork=storage.flag(a.get('fork',False))
+    key=storage.string(a.get('workspace',''),64)
+    if key:
+        path=coding.project(db,key)
+        if fork:
+            raise ValueError('项目操作请使用上下文副本')
     if fork and (source!='codex' or not seed or seed['source']!='codex'
             or seed['version']!=c['seed_version'] or not runner.SESSION.fullmatch(seed['native_id'])
             or db.execute("SELECT 1 FROM web_turns WHERE chat=? AND status='done'",(cid,)).fetchone()):
@@ -175,6 +187,8 @@ def submit(db,a):
     cross=bool((seed and seed['source']!=source) or db.execute(
         "SELECT 1 FROM web_turns WHERE chat=? AND status='done' AND source<>?",(cid,source)).fetchone())
     scopes=[]
+    if key:
+        scopes.append('work:'+key)
     if seed:
         scopes.append('history')
     if cross:
@@ -183,7 +197,8 @@ def submit(db,a):
         scopes.append('notes')
     granted={s[0] for s in db.execute('SELECT scope FROM web_grants WHERE chat=? AND source=?',(cid,source))}
     if (fork or set(scopes)-granted) and a.get('confirm') is not True:
-        return dict(confirm=True,source=source,cross=cross,history=bool(seed),notes=use_notes,fork=bool(fork))
+        return dict(confirm=True,source=source,cross=cross,history=bool(seed),notes=use_notes,
+                    fork=bool(fork),folder=path if key else '')
     db.executemany('INSERT OR IGNORE INTO web_grants VALUES(?,?,?)',[(cid,source,s) for s in scopes])
     if a.get('fresh') is True:
         db.execute('DELETE FROM web_sessions WHERE chat=? AND source=?',(cid,source))
@@ -191,6 +206,8 @@ def submit(db,a):
     now=time.time()
     db.execute("""INSERT INTO web_turns VALUES (?,?,?,?,?,?,'','queued','',?,?,?,NULL,?)""",
                (token,cid,seq+1,source,model,question,now,'fork' if fork else 'start',int(use_notes),now))
+    if key:
+        db.execute('INSERT INTO web_work VALUES(?,?,?)',(token,key,path))
     title=question.splitlines()[0][:80] if not seq and c['title']=='新对话' else c['title']
     db.execute('UPDATE web_chats SET title=?,updated=? WHERE id=?',(title,now,cid))
     return dict(turn=token,chat=cid)
@@ -207,9 +224,15 @@ def action(a):
             return dict(chat=create(db,a))
         elif op=='send':
             return submit(db,a)
+        elif op=='decision':
+            coding.decide(db,a)
+        elif op=='diff':
+            return coding.request_diff(db,a['workspace'])
+        elif op=='read_diff':
+            return coding.read_diff(db,a['diff'])
         elif op=='stop':
             db.execute("""UPDATE web_turns SET status='stopped',lease=NULL WHERE id=?
-                          AND status IN ('running','queued')""",(storage.string(a['turn'],64),))
+                          AND status IN ('running','queued','approval')""",(storage.string(a['turn'],64),))
         elif op=='rename':
             title=storage.redact(storage.string(a['title'],120))
             if not title:
@@ -246,6 +269,7 @@ def compact(rows):
 def prepare(db,t):
     c=get(db,t['chat'])
     seed=origin(db,c['tid'])
+    work=coding.claim(db,t['id'])
     if seed and seed['project']!=c['project']:
         raise ValueError('来源项目已变更')
     notes=project_notes(db,c) if t['notes'] else []
@@ -256,7 +280,7 @@ def prepare(db,t):
         if not seed or seed['version']!=c['seed_version']:
             raise ValueError('历史已更新，无法使用原生分支')
         mode,native='fork',seed['native_id']
-    elif prev and prev['notes_hash']==fingerprint:
+    elif not work and prev and prev['notes_hash']==fingerprint:
         mode,native,cursor='resume',prev['native'],prev['cursor']
     def messages():
         for r in db.execute("""SELECT source,question,answer FROM web_turns WHERE chat=? AND seq>?
@@ -277,6 +301,8 @@ def prepare(db,t):
             context['summary']=seed['summary'][:1200]
     job=dict(source=t['source'],model=t['model'],mode=mode,native=native,
              context={k:v for k,v in context.items() if v},question=t['question'])
+    if work:
+        job['work']=work
     return job,fingerprint
 
 
@@ -284,6 +310,9 @@ def claim():
     with storage.connect() as db:
         db.execute('BEGIN IMMEDIATE')
         recover(db)
+        diff=coding.claim_diff(db)
+        if diff:
+            return diff
         t=db.execute("SELECT * FROM web_turns WHERE status='queued' ORDER BY stamp LIMIT 1").fetchone()
         if t:
             try:
@@ -306,6 +335,13 @@ def claim():
 def report(a):
     with storage.connect() as db:
         db.execute('BEGIN IMMEDIATE')
+        if 'diff' in a:
+            db.execute("UPDATE web_diffs SET state='done',result=? WHERE id=? AND state='running'",
+                       (coding.clean(a['text']),a['diff']))
+            return True
+        if 'workspaces' in a:
+            db.execute("INSERT OR REPLACE INTO meta VALUES ('web_projects',?)",(json.dumps(a['workspaces']),))
+            return True
         if 'catalog' in a:
             error=a.get('error','')
             db.execute("""UPDATE web_models SET models=?,error=?,stamp=?,status=? WHERE source=?""",
@@ -322,6 +358,13 @@ def report(a):
                    WHERE id=? AND project=? AND shared=1""",(c['tid'],c['project'])).fetchone():
             error='原始对话已关闭共享或不可用'
         state='failed' if error else 'done' if 'native' in a else 'running'
+        if not error and ('proposal' in a or 'effect' in a):
+            try:
+                state=coding.record(db,t['id'],a)
+                if state=='failed':
+                    error='操作未完成，请核对操作记录'
+            except ValueError as exc:
+                state,error='failed',str(exc)
         answer=storage.redact(a['answer']) if 'answer' in a and not error else t['answer']
         if state=='done' and a['native']:
             db.execute("INSERT OR REPLACE INTO web_sessions VALUES(?,?,?,?,?)",

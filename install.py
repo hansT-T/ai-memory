@@ -30,6 +30,7 @@ URL='http://127.0.0.1:17863'
 APPS=['ai_jobs.py','ai_store.py','model_runner.py','runtime_paths.py','main.py','intelligence.py','vectors.py','portable_vectors.py','recall_hook.py','codex_source.py','other_sources.py','storage.py','web.py','memory_mcp.py',
       'static/ai.html','static/ai.css','static/ai.js','static/index.html','static/app.js','static/style.css','static/mark.svg']
 APPS+=['chat_runner.py','chat_store.py','chat_worker.py','static/chat.html','static/chat.js','static/chat.css','static/markdown.js']
+APPS+=['workspace.py','coding_store.py']
 
 def put(path,content,previous=None):
     if path.is_symlink():

@@ -283,7 +283,7 @@ def update_thread(args):
             db.execute("UPDATE ai_jobs SET status='cancelled',lease=NULL WHERE tid=? AND status IN ('running','queued')",(sid,))
             linked=' WHERE chat IN (SELECT id FROM web_chats WHERE tid=?)'
             db.execute("UPDATE web_turns SET status='stopped',lease=NULL"+linked+
-                       " AND status IN ('running','queued')",(sid,))
+                       " AND status IN ('running','queued','approval')",(sid,))
             db.execute('DELETE FROM web_sessions'+linked,(sid,))
             db.execute('DELETE FROM web_grants'+linked,(sid,))
         if not db.execute('UPDATE prefs SET '+','.join(k+'=?' for k in updates)+' WHERE id=?', [*updates.values(),sid]).rowcount:

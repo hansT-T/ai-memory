@@ -17,6 +17,7 @@ Shiyi/
 hooks.json
 mcp_config.json
 config.toml
+workspaces.json
 
 # Generated and machine-specific files
 *.dylib

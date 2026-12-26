@@ -11,6 +11,7 @@ import threading
 import time
 
 import model_runner as base
+import workspace
 from model_runner import RunnerError
 
 TIMEOUT=300
@@ -122,8 +123,10 @@ def codex(cli,cwd,job,prompt,emit,active):
         cfg=rpc('config/read',{},2)['config']
         disabled={name:{'enabled':False} for name in cfg.get('mcp_servers') or {}}
         params=dict(model=job['model'],modelProvider='openai',cwd=cwd,
-                    sandbox='read-only',approvalPolicy='never',baseInstructions=RULES,
+                    sandbox='read-only',approvalPolicy='never',baseInstructions=workspace.RULES if job.get('work') else RULES,
                     config={'mcp_servers':disabled,'web_search':'disabled','memories':{'use_memories':False,'generate_memories':False}})
+        if job.get('work'):
+            params['ephemeral']=True
         if job['mode'] in ('resume','fork'):
             params.update(threadId=job['native'],excludeTurns=True)
         info=rpc('thread/'+job['mode'],params,3)
@@ -131,9 +134,12 @@ def codex(cli,cwd,job,prompt,emit,active):
         if (info['sandbox']['type']!='readOnly' or info['modelProvider']!='openai'
                 or info['model']!=job['model'] or (job['mode']=='fork' and tid==job['native'])):
             raise RunnerError('模型或只读权限不符合请求，已取消')
-        rpc('turn/start',dict(threadId=tid,model=job['model'],cwd=cwd,approvalPolicy='never',
+        turn=dict(threadId=tid,model=job['model'],cwd=cwd,approvalPolicy='never',
              sandboxPolicy={'type':'readOnly','networkAccess':False},
-             input=[dict(type='text',text=prompt,text_elements=[])]),4)
+             input=[dict(type='text',text=prompt,text_elements=[])])
+        if job.get('work'):
+            turn['outputSchema']=workspace.SCHEMA
+        rpc('turn/start',turn,4)
         answer=''
         for event in events:
             name=event.get('method')
@@ -156,6 +162,8 @@ def codex(cli,cwd,job,prompt,emit,active):
 
 def antigravity(cli,cwd,job,prompt,emit,active):
     cmd=cli+base.agy_args()+['--model',job['model']]
+    if job.get('work'):
+        cmd+=['--json-schema',json.dumps(workspace.SCHEMA)]
     if job['mode']=='resume':
         cmd+=['--conversation',job['native']]
     with channel(cmd,cwd,active) as (send,events):
@@ -176,6 +184,8 @@ def antigravity(cli,cwd,job,prompt,emit,active):
                 result=event['result']
                 if result.get('status')!='SUCCESS':
                     raise RunnerError(FAILED)
+                if job.get('work') and result.get('structured_output'):
+                    return tid,json.dumps(result['structured_output'],ensure_ascii=False)
                 return tid,result.get('response') or answer
 
 
@@ -187,14 +197,27 @@ def run(job,emit,active):
     if (mode not in ('start','resume','fork') or (mode=='fork' and source!='codex')
             or (mode!='start' and not SESSION.fullmatch(job['native']))):
         raise RunnerError(LOST)
-    prompt=base.CHAT_MARKER+'\n'+RULES+'\n'
+    work=job.get('work')
+    prompt=base.CHAT_MARKER+'\n'+(workspace.RULES if work else RULES)+'\n'
+    if work:
+        root,commands=workspace.resolve(work['key'])
+        # Never include absolute host paths, cookies, leases or unapproved proposals.
+        steps=[{k:v for k,v in s.items() if k!='hash'} for s in work['steps']]
+        budget=36000
+        for step in reversed(steps):
+            value=step.get('output','')[:budget]
+            step['output']=value
+            budget-=len(value)
+        prompt+=json.dumps(dict(folder=root.name,commands=commands,steps=steps,remaining=workspace.MAX_STEPS-len(steps)),
+                           ensure_ascii=False)+'\n'
     if job['context']:
         prompt+='参考资料（JSON）\n'+json.dumps(job['context'],ensure_ascii=False)+'\n'
     prompt+='当前用户消息\n'+job['question']
     def update(text):
         if len(text)>MAX_REPLY:
             raise RunnerError('单次回复过长，请分段提问')
-        emit(text)
+        if not work:
+            emit(text)
     with tempfile.TemporaryDirectory(prefix='ai-memory-chat-') as tmp:
         cli=base.logged_in(source,tmp)
         if not active():
@@ -203,4 +226,10 @@ def run(job,emit,active):
         tid,answer=fn(cli,tmp,job,prompt,update,active)
         if not isinstance(answer,str) or not answer.strip() or len(answer)>MAX_REPLY:
             raise RunnerError(FAILED)
+        if work:
+            try:
+                op=json.loads(answer)
+                return workspace.plan(work['key'],op,work['steps'])
+            except ValueError as exc:
+                raise RunnerError('无法提交操作，请核对后重试。'+str(exc)[:120]) from None
         return dict(native=tid if SESSION.fullmatch(tid) else '',answer=answer)

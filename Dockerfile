@@ -2,7 +2,7 @@ FROM python:3.12-slim
 ENV AI_MEMORY_EXTERNAL_WORKER=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     SHIYI_HOME=/data AI_MEMORY_HISTORY_HOME=/history
 WORKDIR /app
-COPY chat_runner.py chat_store.py chat_worker.py ./
+COPY chat_runner.py chat_store.py chat_worker.py workspace.py coding_store.py ./
 COPY ai_store.py ai_jobs.py model_runner.py main.py web.py storage.py runtime_paths.py codex_source.py other_sources.py intelligence.py vectors.py portable_vectors.py memory_mcp.py recall_hook.py ./
 COPY static/ ./static/
 ARG APP_UID=1000
