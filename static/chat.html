@@ -49,12 +49,14 @@
         <div id="notice" role="status" hidden></div>
         <div class="options">
           <label id="fork-box" hidden><input type="checkbox" id="fork">创建 Codex 原生分支</label>
+          <label title="添加公开关键词，发送前可核对"><input type="checkbox" id="online">联网搜索</label>
           <label id="notes-box" title="根据当前问题查找其他已共享对话和长期记忆"><input type="checkbox" id="notes">检索相关记忆</label>
           <label title="将本对话已完成的问答提供给记忆检索、MCP 和已开启的后台整理"><input type="checkbox" id="share" checked>共享本对话</label>
           <a id="indexed" hidden>查看入库记录 ↗</a>
           <span id="context"></span>
         </div>
         <section class="composer">
+          <input id="terms" type="search" aria-label="公开搜索词" maxlength="160" placeholder="公开搜索词（含网址时请单独填写，发送前确认）" hidden>
           <textarea id="prompt" rows="2" maxlength="24000" placeholder="输入消息，Shift + Enter 换行" aria-label="输入消息"></textarea>
           <div class="toolbar row">
             <span id="vendor-icon"></span>
@@ -66,7 +68,7 @@
             <button id="stop" class="button" hidden>停止生成</button>
           </div>
         </section>
-        <div class="disclaimer">只聊天 · 完成的问答自动存入本机历史 · 使用所选账号额度</div>
+        <div class="disclaimer">可直接粘贴公开网址 · 模型可按需搜索 · 无项目或终端权限</div>
       </div>
     </section>
   </main>
