@@ -50,9 +50,10 @@ def verify():
     assert data['automatic']==1,data
     assert get('threads?q=OrionQueue')['total']==1
     assert get('threads?q=PostgreSQL')['items'][0]['project']==r'c:\dev\test'
-    for asset in ('ai','ai.js','ai.css','chat','chat.js','chat.css','markdown.js'):
+    for asset in ('ai','ai.js','ai.css','chat','chat.js','chat.css','markdown.js','quota.js','quota.css'):
         with client.open(url[:-4]+asset,timeout=4) as res:
             assert res.status==200 and res.read()
+    assert 'sources' in get('quota')
     probe=get('memory',dict(body='OrchidTask',project='',layer='待办'))['id']
     assert any(r['id']==probe for r in get('progress')['pending'])
     for state,group in [('doing','doing'),('done','completed'),('archived',None)]:

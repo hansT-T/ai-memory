@@ -4,7 +4,7 @@
 
 在 **Windows、macOS、Linux 或 Docker** 上统一管理 Codex 和 Antigravity 的本地对话。网页提供搜索、收藏、重命名和记忆管理。两个客户端通过 MCP 读取共享内容，通过钩子在对话时检索相关历史。
 
-**阶段 6.0 · `feature/chat-memory`** 支持用 [Codex App Server](https://learn.chatgpt.com/docs/app-server) 和 [Antigravity 桌面版 Sidecar / AgentAPI](https://antigravity.google/docs/sidecars/) 续聊。原版 4.3 保留在 [main](https://github.com/hansT-T/ai-memory/tree/main)。
+**阶段 6.2 · `feature/chat-memory`** 支持用 [Codex App Server](https://learn.chatgpt.com/docs/app-server) 和 [Antigravity 桌面版 Sidecar / AgentAPI](https://antigravity.google/docs/sidecars/) 续聊。原版 4.3 保留在 [main](https://github.com/hansT-T/ai-memory/tree/main)。
 
 打开[对话工作台](http://127.0.0.1:17863/chat)，可在同一条对话中切换模型。网页转发消息并显示回复，本机服务自动衔接上下文与共享记忆。联网、项目操作和审批由原生客户端处理。沿用现有登录，无需额外 API Key。
 
@@ -12,7 +12,7 @@
 
 例如，在 Codex 中说「包管理器默认使用 pnpm」，同步后在 Antigravity 的同一个项目里问「包管理器怎么配置？」。匹配成功时，客户端会收到相关记忆和来源。之后说「包管理器改用 yarn」，识别为同一主题的记忆会保留旧版本并更新当前值。
 
-[快速体验](#快速体验) · [本机安装](#本机安装) · [手机访问](#手机通过-tailscale-访问) · [网页对话工作台](#网页对话工作台) · [AI 记忆整理](#ai-记忆整理) · [Docker 部署](#docker-部署) · [验证](#验证) · [共享与隐私](#共享与隐私) · [升级与维护](#升级与维护)
+[快速体验](#快速体验) · [本机安装](#本机安装) · [手机访问](#手机通过-tailscale-访问) · [网页对话工作台](#网页对话工作台) · [账号与额度](#账号与额度) · [AI 记忆整理](#ai-记忆整理) · [Docker 部署](#docker-部署) · [验证](#验证) · [共享与隐私](#共享与隐私) · [升级与维护](#升级与维护)
 
 ## 选择部署方式
 
@@ -100,7 +100,7 @@ python main.py
 ### 连接客户端
 
 1. **Codex** 需要在服务所在的电脑上安装带 App Server 的 Codex CLI，用 ChatGPT 账号登录。用 `codex login status` 检查登录状态。服务会启动本机 App Server，按账号读取模型列表。新建原生会话和恢复历史都经过这个接口。
-2. **Antigravity** 需要已登录并保持运行的桌面版，支持 [Sidecar 和 AgentAPI](https://antigravity.google/docs/sidecars/) 以及 [Hooks](https://antigravity.google/docs/hooks/)。运行 `python install.py` 后，在桌面版的 Automations 中确认 **ai-memory** 已启用。若未加载，请重新打开客户端。网页聊天不调用 `agy`，桌面端离线时会提示连接。独立的后台记忆整理使用设置中指定的 CLI。
+2. **Antigravity** 需要已登录并保持运行的桌面版，支持 [Sidecar 和 AgentAPI](https://antigravity.google/docs/sidecars/) 以及 [Hooks](https://antigravity.google/docs/hooks/)。运行 `python install.py` 后，在桌面版的 Automations 中确认 **ai-memory** 已启用。若未加载，请重新打开客户端。网页消息通过桌面客户端发送，桌面端离线时会提示连接。独立的后台记忆整理使用设置中指定的 CLI。
 3. 打开[本机工作台](http://127.0.0.1:17863/chat)，新建对话或从历史继续。选择客户端、模型和可用的思考强度。Enter 发送，Shift + Enter 换行。只接入一端也能聊天。Docker 用户还需配置[宿主机进程](#在宿主机运行网页对话和后台整理)。
 
 **权限由客户端决定。** 网页发出的消息可能使客户端读写项目、运行命令或访问网络。请先核对客户端的沙箱、可信项目和自动允许规则。网页没有执行工具或审批按钮，服务不会代为批准，也不会更改全局权限配置。已获客户端授权的操作可能直接执行。请仅在可信的本机环境中使用。
@@ -111,6 +111,19 @@ python main.py
 | Antigravity | 在桌面版查看会话和处理审批。新会话使用 Sidecar 的项目，续聊沿用原生会话。网页的项目选择用于匹配记忆，不能把任意文件夹挂进桌面项目。安装器不预授项目或命令权限 |
 
 服务每轮最多等待约 15 分钟。停止 Codex 生成会尝试中断本轮。Antigravity 的「停止等待」只断开网页等待，桌面任务可能仍在运行。遇到断开、超时或投递结果不明确时，先检查客户端里的进度，再决定是否重试，以免重复执行。
+
+### 账号与额度
+
+打开[账号与额度](http://127.0.0.1:17863/chat#quota)，或在[AI 记忆管理](http://127.0.0.1:17863/ai#quota)右上角点「账号与额度」。工作台显示当前客户端主要额度中剩余比例最低的窗口，点击可查看两个客户端的全部窗口。手机上模型和思考强度分两行，额度入口位于发送按钮旁。
+
+| 来源 | 如何读取 | 如何理解 |
+| --- | --- | --- |
+| Codex | 通过本机 App Server 的 `account/read` 和 `account/rateLimits/read` 读取 ChatGPT 登录状态及限额 | 每个窗口用 100% 减去客户端报告的已用百分比。按返回的时长和重置时间分别显示，例如 5 小时、每周 |
+| Antigravity | 用 `agy login --status` 和 `agy usage --json` 读取 Google 登录状态和剩余额度，另查桌面 Sidecar 心跳 | 按客户端报告的模型组显示。多个 Gemini 型号可能共用同一组额度。请确认 CLI 与桌面版使用同一账号，桌面在线仅代表连接正常 |
+
+- 剩余比例 ≤ 20% 时在网页提醒。用完、限流或登录失效都不会自动切换账号或模型。额度查询不提交对话，不调用模型，不需要额外 API Key。管理页的「今日后台调用」仍是独立的整理次数上限。
+- 页面打开并可见时约每两分钟检查一次，网页回复结束时也会请求更新。点击「刷新额度」可主动查询，10 秒内的重复请求共用结果。时间按浏览器所在时区显示。已过重置时间的额度会等待刷新，不推算恢复量。客户端未提供重置时间时会明确说明。
+- 仅在本机 SQLite 中覆盖保存各端最近的状态、分组、比例和时间等展示数据。响应和缓存不包含账号邮箱、凭据或客户端原始输出。查询失败、客户端版本不支持或未登录时，页面不会把未知值显示为零。Docker 需同步更新并运行宿主机的 `python host_worker.py`。
 
 ### 发送问题、联网和选择模型
 
@@ -272,7 +285,7 @@ python install.py --docker
 
 ### 在宿主机运行网页对话和后台整理
 
-网页聊天和后台整理需要此进程。只浏览历史或使用 MCP 时可以跳过。在宿主机按[连接客户端](#连接客户端)配置原生客户端，需要后台整理时再登录对应 CLI，使用与容器同一版本的源码执行以下命令。保持进程运行，按 Ctrl+C 停止。
+网页聊天、账号额度查询和后台整理需要此进程。只浏览历史或使用 MCP 时可以跳过。在宿主机按[连接客户端](#连接客户端)配置原生客户端，需要后台整理时再登录对应 CLI，使用与容器同一版本的源码执行以下命令。保持进程运行，按 Ctrl+C 停止。
 
 ```sh
 python host_worker.py
@@ -340,7 +353,7 @@ python install.py --check
 python install.py
 ```
 
-阶段 6.0 在原数据库增建分类与生命周期信息，沿用原数据目录，保留记忆、网页历史、收藏、共享选项、后台整理设置与已有客户端配置。安装器合并新增的 Sidecar 和会话钩子。请刷新已打开的工作台并检查 Antigravity 的 Automations。更早版本升级后重启客户端或重新连接 MCP，确认 `shiyi` 提供 13 个工具。首次启用后台自动整理需在网页明确开启。
+阶段 6.2 新增账号额度缓存表，沿用原数据目录，保留记忆、网页历史、收藏、共享选项、后台整理设置与已有客户端配置。安装器合并新增的 Sidecar 和会话钩子。请刷新已打开的工作台并检查 Antigravity 的 Automations。更早版本升级后重启客户端或重新连接 MCP，确认 `shiyi` 提供 13 个工具。首次启用后台自动整理需在网页明确开启。
 
 无自启动安装请继续带上 `--no-autostart` 并手动重启前台进程。Windows 更新前请先在任务管理器中按命令行确认并结束本项目的 `pythonw.exe ...\ai-memory\app\web.py` 实例，避免误停其他 Python 任务。Docker 更新时使用原 Compose 参数重新构建启动，执行 `python install.py --docker` 并重启宿主机进程。
 
@@ -359,6 +372,7 @@ python install.py
 | --- | --- |
 | 网页打不开 | 检查是否已启动和端口是否冲突。macOS 用 `launchctl print "gui/$(id -u)/local.shiyi.memory"`，Linux 用 `systemctl --user status ai-memory` |
 | Antigravity 无法连接 | 确认桌面版正在运行，Automations 中的 ai-memory 已启用，`ai-memory-desktop` 的 PreInvocation 和 Stop 钩子已加载。安装器会保留之前手动停用的状态 |
+| 额度未显示 | 在服务所在电脑检查 `codex login status`、`agy login --status` 和 `agy usage --json`。检查客户端版本、网络与登录账号，然后点「刷新额度」。只有桌面版而没有 agy 时仍能用 Antigravity 聊天 |
 | 工作台没有模型 | 检查 Codex CLI 和账号登录、系统用户与 PATH。Docker 检查宿主机进程。修复后点输入框下方的刷新按钮 |
 | Codex 提示会话被占用 | 新版遇到 `already has an active writer` 或原会话正在生成时会自动分支，不会强制解锁或终止客户端。升级前失败的消息不会自动发送，点「重试」可使用新流程 |
 | 原生续聊失败 | 检查账号额度、模型权限和客户端版本。原生会话在另一台电脑或已经移除时，选择「使用上下文副本重试」 |

@@ -92,6 +92,7 @@ function choose(){
   if(options.some(o=>o.value===ui.selected[src]))model.value=ui.selected[src];
   chooseEffort();
   $('vendor-icon').replaceChildren(icon(src));
+  window.accountLimits?.render();
   const unavailable=ui.chat?.blocked?'原始会话已关闭共享或不可用，不能继续发送。':'';
   notice(unavailable||entry?.error||(loading&&ui.external?'Docker 部署需要在宿主机运行 python host_worker.py。':''));
   controls();
@@ -210,6 +211,7 @@ function stream(t,output,route){
     if(bottom)flow.scrollTop=flow.scrollHeight;
     if(!running(r)){
       es.close();ui.stream=null;ui.active=null;
+      window.accountLimits?.refresh(t.source);
       guard(()=>openChat(ui.chat.id,true))();
     }
   };

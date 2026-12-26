@@ -5,9 +5,10 @@ import time
 import uuid
 
 import storage
+import quota
 import chat_runner as runner
 
-SCHEMA="""
+SCHEMA=quota.SCHEMA+"""
 CREATE TABLE IF NOT EXISTS web_chats(
  id TEXT PRIMARY KEY,title TEXT,project TEXT,tid TEXT,seed_end INTEGER,seed_version TEXT,
  parent TEXT,updated REAL);
@@ -430,6 +431,9 @@ def claim():
             db.execute("""UPDATE web_turns SET status='running',lease=?,mode=?,heartbeat=? WHERE id=?""",
                        (lease,job['mode'],time.time(),t['id']))
             return dict(job,turn=t['id'],lease=lease)
+        limits=quota.claim(db)
+        if limits:
+            return limits
         row=db.execute("SELECT source,models FROM web_models WHERE status='queued' LIMIT 1").fetchone()
         if row:
             db.execute("UPDATE web_models SET status='running',stamp=? WHERE source=?",(time.time(),row[0]))
@@ -447,6 +451,8 @@ def exclude(db,source,native):
 def report(a):
     with storage.connect() as db:
         db.execute('BEGIN IMMEDIATE')
+        if a.get('quota'):
+            return quota.finish(db,a)
         if 'catalog' in a:
             db.execute("INSERT OR REPLACE INTO web_levels VALUES(?,?)",
                        (a['source'],json.dumps(a.get('efforts',{}))))

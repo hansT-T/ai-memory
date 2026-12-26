@@ -8,6 +8,8 @@
   <link rel="stylesheet" href="/chat.css">
   <script src="/markdown.js" defer></script>
   <script src="/chat.js" defer></script>
+  <link rel="stylesheet" href="/quota.css">
+  <script src="/quota.js" defer></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
@@ -48,12 +50,13 @@
       <div id="dock">
         <div id="notice" role="status" hidden></div>
         <div class="options">
+          <button id="quota-open" type="button" aria-haspopup="dialog" aria-live="polite">账号与额度</button>
           <label id="fork-box" hidden><input type="checkbox" id="fork">创建 Codex 原生分支</label>
           <a id="indexed" hidden>查看入库记录 ↗</a>
           <span id="context"></span>
         </div>
         <section class="composer">
-          <textarea id="prompt" rows="2" maxlength="24000" placeholder="输入消息，Shift + Enter 换行" aria-label="输入消息"></textarea>
+          <textarea id="prompt" rows="1" maxlength="24000" placeholder="输入消息，Shift + Enter 换行" aria-label="输入消息"></textarea>
           <div class="toolbar row">
             <span id="vendor-icon"></span>
             <select id="vendor" aria-label="选择客户端"><option value="codex">Codex</option><option value="antigravity">Antigravity</option></select>

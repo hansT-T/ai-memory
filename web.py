@@ -14,12 +14,14 @@ import intelligence
 import ai_jobs
 import memory_layers
 import chat_store
+import quota
 import chat_worker
 import time
 
 PORT=17863
 STATIC=Path(__file__).resolve().parent/'static'
-ASSETS={'/chat':('chat.html','text/html'),'/chat.js':('chat.js','text/javascript'),
+ASSETS={'/quota.js':('quota.js','text/javascript'),'/quota.css':('quota.css','text/css'),
+        '/chat':('chat.html','text/html'),'/chat.js':('chat.js','text/javascript'),
         '/chat.css':('chat.css','text/css'),'/markdown.js':('markdown.js','text/javascript'),
         '/ai':('ai.html','text/html'),'/ai.js':('ai.js','text/javascript'),'/ai.css':('ai.css','text/css'),
         '/':('index.html','text/html'),'/app.js':('app.js','text/javascript'),
@@ -109,6 +111,11 @@ class Handler(BaseHTTPRequestHandler):
             body=json.loads(self.rfile.read(size))
             if not isinstance(body,dict):
                 raise ValueError('请求内容错误')
+            if path=='/api/quota':
+                local=os.environ.get('AI_MEMORY_EXTERNAL_WORKER')!='1'
+                for job in quota.refresh(body.get('source'),body.get('force',False),local=local):
+                    chat_worker.start_limits(chat_worker.local,job)
+                return self.reply(200,quota.overview())
             if path=='/api/chat':
                 result=chat_store.action(body)
                 chat_worker.wake.set()
@@ -129,6 +136,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200,(STATIC/name).read_bytes(),mime)
         else:
             args={k:v[-1] for k,v in parse_qs(url.query,keep_blank_values=True,max_num_fields=16).items()}
+            if path=='/api/quota':
+                return self.reply(200,quota.overview())
             if path=='/api/chat':
                 if args.get('id'):
                     return self.reply(200,chat_store.detail(args['id']))

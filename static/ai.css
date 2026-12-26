@@ -41,3 +41,39 @@ form{justify-content:flex-end}
 .entry h3{margin:3px 0}.entry button{font-size:13px;padding:4px 9px}
 .checkpoint form{margin:14px 0 6px}.checkpoint input,article label input[type=text]{flex:1;min-width:130px}
 #metrics small{overflow-wrap:anywhere}#filters select{min-width:85px}
+@media(max-width:640px){
+ header>div,main{padding-inline:12px}
+ header>div{height:calc(50px + env(safe-area-inset-top));padding-top:env(safe-area-inset-top)}
+ #heading{margin:15px 0 12px;gap:4px}
+ #heading h1{font-size:20px}
+ #heading p{display:none}
+ .ai-tools button{font-size:13px;padding:7px 9px}
+ #metrics{padding:7px 0;align-items:stretch;border-radius:12px}
+ #metrics>div{min-width:0;padding:7px 13px}
+ #metrics>div:nth-child(2n){border:0}
+ #metrics>div:nth-child(-n+2){border-bottom:1px solid #ffffff29}
+ #metrics small{line-height:1.4}
+ #metrics strong{font-size:16px}
+ #tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin:12px 0;border:0}
+ #tabs button{border:0;border-radius:8px;padding:9px 0;font-size:13px;white-space:nowrap}
+ #tabs button[aria-pressed=true]{background:var(--tint)}
+ #filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(78px,1fr));gap:6px}
+ #filters #q{grid-column:1/-1;min-width:0;font-size:16px}
+ #filters select{min-width:0;width:100%;max-width:none;padding:8px 5px;text-overflow:ellipsis}
+ #actions{gap:6px}
+ #actions:has(.primary){position:sticky;top:0;z-index:1;background:var(--paper);padding-block:8px}
+ #actions:has(.primary) small{flex:1}
+ #content{gap:9px;margin-bottom:calc(20px + env(safe-area-inset-bottom))}
+ article footer,.row{gap:7px}
+ article label input[type=number]{width:80px}
+ article label input[type=checkbox]{flex:none}
+ article label select{min-width:0;flex:1}
+ article footer button{padding:8px 10px}
+ .checkpoint input,article label input[type=text]{font-size:16px;min-width:0}
+ #feedback{width:max-content;max-width:90vw}
+}
+@media(max-width:355px){
+ #heading h1{font-size:18px}
+ .ai-tools button{padding:6px}
+ #tabs button{font-size:12px}
+}

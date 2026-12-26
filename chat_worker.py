@@ -2,15 +2,39 @@
 import threading
 import time
 import chat_runner as runner
+import quota
 
 wake=threading.Event()
 
 
-def cycle(exchange,interval=.08):
+def check_limits(exchange,job):
+    # Never block the chat worker on a slow usage endpoint.
+    try:
+        result=quota.read(job['source'])
+    except Exception:
+        result=dict(login='unknown',windows=[])
+    try:
+        exchange('report',dict(job,result=result))
+    except Exception:
+        # The lease expires if the Docker bridge went offline.
+        return
+
+
+def start_limits(exchange,job):
+    threading.Thread(target=check_limits,args=(exchange,job),daemon=True).start()
+
+
+def cycle(exchange,interval=.08,background=False):
     job=exchange('claim',None)
     if not job:
         return False
     error=''
+    if job.get('quota'):
+        if background:
+            start_limits(exchange,job)
+        else:
+            check_limits(exchange,job)
+        return True
     if job.get('catalog'):
         models,efforts={},{}
         try:
@@ -61,7 +85,7 @@ def worker(exchange=local,interval=.08):
     while True:
         try:
             wake.clear()
-            if not cycle(exchange,interval):
+            if not cycle(exchange,interval,background=True):
                 wake.wait(1 if exchange!=local else 5)
         except Exception:
             wake.wait(3)

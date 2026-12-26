@@ -47,6 +47,14 @@ class RunnerError(Exception):
     """Only fixed, non-sensitive messages are allowed across the worker boundary."""
 
 
+class LoginRequired(RunnerError):
+    pass
+
+
+class UnsupportedLogin(RunnerError):
+    pass
+
+
 def executable(source):
     name={'codex':'codex','antigravity':'agy'}[source]
     home=Path.home()
@@ -99,11 +107,13 @@ def communicate(argv, payload, cwd, timeout, status=False):
         proc.communicate()
         raise RunnerError('模型超时，请稍后重试') from None
     if proc.returncode:
+        if status and proc.returncode==1 and argv[-2:]==['login','--status']:
+            raise LoginRequired('请先登录客户端 CLI')
         data=(out+err).lower()
         if any(x in data for x in (b'quota',b'rate limit',b'429',b'usage limit')):
             raise RunnerError('模型额度不足或限流')
         if any(x in data for x in (b'authenticat',b'login',b'not logged',b'401')):
-            raise RunnerError('请先登录客户端 CLI')
+            raise LoginRequired('请先登录客户端 CLI')
         raise RunnerError('CLI 运行失败，请检查版本、网络与账号')
     return (out+err) if status else out
 
@@ -115,9 +125,9 @@ def logged_in(source, tmp):
     cmd=['login','status'] if source=='codex' else ['login','--status']
     status=communicate(cli+cmd,b'',tmp,15,status=True).lower()
     if source=='codex' and b'chatgpt' not in status:
-        raise RunnerError('请使用 ChatGPT 账号登录 Codex CLI')
+        raise UnsupportedLogin('请使用 ChatGPT 账号登录 Codex CLI')
     if source=='antigravity' and (b'google oauth' not in status or b'api key' in status):
-        raise RunnerError('请使用 Google 账号登录 Antigravity CLI')
+        raise UnsupportedLogin('请使用 Google 账号登录 Antigravity CLI')
     return cli
 
 
