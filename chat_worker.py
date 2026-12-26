@@ -14,7 +14,7 @@ def cycle(exchange,interval=.08):
     if job.get('catalog'):
         models,efforts={},{}
         try:
-            models,efforts=runner.catalog(job['source'])
+            models,efforts=runner.catalog(job['source'],job.get('previous'))
         except runner.RunnerError as exc:
             error=str(exc)
         except Exception:
@@ -38,7 +38,10 @@ def cycle(exchange,interval=.08):
         def register(native):
             if not exchange('report',dict(key,session=native)):
                 raise runner.Stopped()
-        result=runner.run(dict(job,register=register),flush,flush)
+        def notice(message):
+            if not exchange('report',dict(key,notice=message)):
+                raise runner.Stopped()
+        result=runner.run(dict(job,register=register,notice=notice),flush,flush)
     except runner.Stopped:
         return True
     except runner.RunnerError as exc:

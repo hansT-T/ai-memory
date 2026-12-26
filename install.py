@@ -29,7 +29,7 @@ ARGS=['-E','-s','-B',str(APP/'memory_mcp.py')]
 URL='http://127.0.0.1:17863'
 APPS=['ai_jobs.py','ai_store.py','model_runner.py','runtime_paths.py','main.py','intelligence.py','vectors.py','portable_vectors.py','recall_hook.py','codex_source.py','other_sources.py','storage.py','web.py','memory_mcp.py',
       'static/ai.html','static/ai.css','static/ai.js','static/index.html','static/app.js','static/style.css','static/mark.svg']
-APPS+=['public_web.py','chat_runner.py','chat_store.py','chat_worker.py','static/chat.html','static/chat.js','static/chat.css','static/markdown.js']
+APPS+=['desktop_bridge.py','codex_link.py','chat_runner.py','chat_store.py','chat_worker.py','static/chat.html','static/chat.js','static/chat.css','static/markdown.js']
 
 def put(path,content,previous=None):
     if path.is_symlink():
@@ -61,7 +61,33 @@ def transport(docker=None):
     return [PY,'-E','-s','-B'],str(APP)
 
 
+def desktop_changes():
+    # The bridge executes on the desktop even when web storage runs in Docker.
+    script=str(APP/'desktop_bridge.py')
+    args=['-E','-s','-B',script]
+    side=AGY.parent/'sidecars'/'ai-memory'/'sidecar.json'
+    payload=dict(display_name='ai-memory',description='Forward local ai-memory chat messages to Antigravity',
+                 command=PY,args=args+['serve'],restart_policy='always')
+    before=side.read_bytes() if side.exists() else b''
+    if before and json.loads(before)!=payload:
+        raise RuntimeError('已有其他 ai-memory Sidecar，请检查配置')
+    if not before:
+        yield side,before,(json.dumps(payload,ensure_ascii=False,indent=2)+'\n').encode()
+    path=AGY.parent/'config.json'
+    before=path.read_bytes() if path.exists() else b''
+    cfg=json.loads(before) if before else {}
+    if 'ai-memory' not in cfg.setdefault('sidecars',{}):
+        cfg['sidecars']['ai-memory']={'enabled':True}
+        yield path,before,(json.dumps(cfg,ensure_ascii=False,indent=2)+'\n').encode()
+
+
+def desktop_hooks():
+    hook={'type':'command','command':command_line([PY,'-E','-s','-B',str(APP/'desktop_bridge.py'),'hook']),'timeout':4}
+    return {'PreInvocation':[hook],'Stop':[hook]}
+
+
 def config_changes(docker=None):
+    yield from desktop_changes()
     prefix,directory=transport(docker)
     def script(name):
         return '/app/'+name if docker else str(Path(directory)/name)
@@ -94,6 +120,8 @@ def config_changes(docker=None):
             if not any(handler in group['hooks'] for group in groups):
                 groups.append({'hooks':[handler]})
         else:
+            if obj.setdefault('ai-memory-desktop',desktop_hooks())!=desktop_hooks():
+                raise RuntimeError('已有其他同名 ai-memory-desktop hook')
             entry={'PreInvocation':[handler]}
             if obj.setdefault('shiyi-recall',entry)!=entry:
                 raise RuntimeError('已有其他同名 Antigravity hook')
@@ -135,7 +163,8 @@ def install(check_only=False,autostart=True,docker_mode=False):
     changes=list(config_changes(docker))
     if any(path.is_symlink() for path,_,_ in changes):
         raise RuntimeError('客户端配置使用符号链接，请先检查文件位置')
-    payload={} if docker else {rel:(ROOT/rel).read_bytes() for rel in APPS}
+    files=['desktop_bridge.py','runtime_paths.py','other_sources.py','model_runner.py'] if docker else APPS
+    payload={rel:(ROOT/rel).read_bytes() for rel in files}
     for rel,content in payload.items():
         if rel.endswith('.py'):
             compile(content,rel,'exec')

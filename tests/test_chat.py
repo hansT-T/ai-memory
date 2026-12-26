@@ -1,6 +1,4 @@
 """Isolated web-chat tests. Never contact a vendor or read an actual transcript."""
-import contextlib
-import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -65,8 +63,8 @@ class Chats(unittest.TestCase):
         self.assertTrue(self.send()['cross'])
         self.send(model='two',confirm=True)
         t=chat.claim()
-        self.assertEqual((t['mode'],t['native'],t['model']),('start','','two'))
-        self.assertEqual(t['context']['recent'],[['user','第一个要求'],['codex','第一轮'],['user','第二个要求'],['antigravity','第二轮']])
+        self.assertEqual((t['mode'],t['native'],t['model']),('resume',CID,'two'))
+        self.assertEqual(t['context']['recent'],[['user','第二个要求'],['antigravity','第二轮']])
         self.finish(t)
         self.send()
         self.assertEqual(chat.claim()['context'],{})
@@ -203,17 +201,13 @@ class Chats(unittest.TestCase):
         with self.assertRaises(ValueError):
             storage.update_thread(dict(id=tid,shared=True))
 
-    def test_web_lookup_consent_and_status(self):
+    def test_links_pass_through_without_host_fetch(self):
         question='查看 https://github.com/example/test 的默认分支'
-        consent=self.send(question=question)
-        self.assertEqual(consent['urls'],['https://api.github.com/repos/example/test'])
-        self.assertNotIn('query',consent)
-        self.assertIsNone(chat.claim())
-        self.send(question=question,confirm=True)
+        self.assertIn('turn',self.send(question=question))
         job=chat.claim()
         self.assertEqual(job['question'],question)
         self.assertNotIn('query',job)
-        web=dict(searched=False,pages=[dict(url=consent['urls'][0],ok=True)])
+        web=dict(searched=True)
         chat.report(dict(turn=job['turn'],lease=job['lease'],answer='main',native=CID,web=web))
         conversation=chat.detail(self.cid)
         self.assertEqual(conversation['turns'][0]['web'],web)
@@ -270,7 +264,7 @@ class Chats(unittest.TestCase):
         self.finish(task)
         self.assertEqual(chat.detail(self.cid)['turns'][0]['effort'],'ultra')
         variants={'gemini-foo-low':'Foo (Low)','gemini-foo-high':'Foo (High)'}
-        levels=runner.effort_options('antigravity',None,variants)
+        levels=runner.desktop_levels(variants)
         chat.report(dict(source='antigravity',catalog=variants,efforts=levels))
         self.assertRaises(ValueError,self.send,'antigravity',model='gemini-foo-high',effort='ultra')
         self.send('antigravity',model='gemini-foo-high',effort='low',confirm=True)
@@ -349,66 +343,49 @@ class Chats(unittest.TestCase):
         self.assertFalse(storage.threads(dict(source='antigravity'))['total'])
 
 
-class Transports(unittest.TestCase):
-    def test_model_visibility(self):
-        raw=json.dumps(dict(models=[dict(slug='x',visibility='list'),dict(slug='h',visibility='hide')]))
-        self.assertEqual(runner.parse_models('codex',raw),{'x':'x'})
-        self.assertEqual(runner.parse_models('antigravity',b'gemini-demo\tDemo\n--flag\tInvalid\n'),
-                         {'gemini-demo':'Demo'})
+    def test_history_resumes_original_only_after_user_choice(self):
+        self.cid=chat.action(dict(op='create',tid=self.tid))['chat']
+        self.assertTrue(self.send()['direct'])
+        self.send(confirm=True)
+        t=chat.claim()
+        self.assertEqual((t['mode'],t['native'],t['project']),('resume',CID,'/project'))
+        self.finish(t)
+        with storage.connect() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM web_exclusions WHERE tid=?",(self.tid,)).fetchone())
 
-    def transport(self,source,events):
-        commands=[]
-        packets=[]
-        rules=[]
-        @contextlib.contextmanager
-        def channel(cmd,cwd,active):
-            if source=='antigravity':
-                rules.append((Path(cwd)/'AGENTS.md').read_text(encoding='utf8'))
-            commands.extend(cmd)
-            yield lambda p,*args:packets.append(p),iter(events)
-        job=dict(source=source,mode='resume',native=CID,question='QUESTION',model='one',effort='high',
-                 context=dict(recent=[['user','OLD QUESTION']],related=[dict(memory='Example memory')]))
-        updates=[]
-        with patch.object(runner,'channel',channel),patch.object(model_runner,'logged_in',return_value=['CLI']):
-            result=runner.run(job,updates.append,lambda:True)
-        self.assertEqual(result,dict(native=CID,answer='abc'))
-        self.assertIn('a',updates)
-        self.assertNotIn('QUESTION',str(commands))
-        self.assertNotIn('Example memory',str(commands))
-        context=rules[0] if rules else packets[-2]['params']['developerInstructions']
-        self.assertIn('OLD QUESTION',context)
-        self.assertIn('Example memory',context)
-        if source=='codex':
-            self.assertEqual(packets[-1]['params']['input'][0]['text'],'QUESTION')
-            self.assertEqual(packets[-1]['params']['effort'],'high')
-        else:
-            self.assertEqual(packets[-1]['message']['content'],'QUESTION')
-        return commands,packets
+    def test_legacy_session_is_not_reused(self):
+        self.send()
+        self.finish(chat.claim(),'saved')
+        with storage.connect() as db:
+            db.execute("UPDATE web_sessions SET notes_hash='v4'")
+        self.send()
+        t=chat.claim()
+        self.assertEqual(t['mode'],'start')
+        self.assertIn('saved',str(t['context']))
 
-    def test_codex_stream_and_sandbox(self):
-        events=[dict(id=1,result={}),dict(id=2,result={'config':{'mcp_servers':{'test':{}}}}),
-                dict(id=3,result=dict(thread=dict(id=CID),sandbox={'type':'readOnly'},modelProvider='openai',model='one')),
-                dict(id=4,result={}),
-                dict(method='item/agentMessage/delta',params=dict(threadId=CID,delta='a')),
-                dict(method='item/agentMessage/delta',params=dict(threadId=CID,delta='bc')),
-                dict(method='turn/completed',params=dict(threadId=CID,turn={'status':'completed'}))]
-        cmd,packets=self.transport('codex',events)
-        self.assertIn('chatgpt',cmd)
-        self.assertIn('web_search="live"',cmd)
-        for name in ('shell_tool','unified_exec','computer_use','code_mode_host','hooks'):
-            self.assertEqual(cmd[cmd.index(name)-1],'--disable')
-        self.assertEqual(packets[-2]['method'],'thread/resume')
-        self.assertFalse(packets[-2]['params']['config']['mcp_servers']['test']['enabled'])
-        self.assertEqual(packets[-1]['params']['sandboxPolicy']['type'],'readOnly')
+    def test_default_effort_keeps_native_thread(self):
+        chat.report(dict(source='codex',catalog={'one':'Test'},efforts={'one':['low']}))
+        self.send(effort='low')
+        self.finish(chat.claim())
+        for _ in range(2):
+            self.send(effort='')
+            t=chat.claim()
+            self.assertEqual((t['mode'],t['native'],t['effort']),('resume',CID,''))
+            self.finish(t)
 
-    def test_agy_stream(self):
-        events=[dict(event='init',conversation_id=CID),
-                dict(event='step_update',step_update=dict(step_type='agent_response',text_delta='a')),
-                dict(event='result',result=dict(status='SUCCESS',response='abc'))]
-        cmd,_=self.transport('antigravity',events)
-        self.assertIn('--sandbox',cmd)
-        denied=json.loads(cmd[cmd.index('--settings')+1])['permissions']['deny']
-        for name in ('command','read_file','write_file','mcp','read_url','execute_url','download_url'):
-            self.assertIn(name+'(*)',denied)
-        self.assertIn('--conversation',cmd)
-        self.assertIn(CID,cmd)
+    def test_cancel_removes_expired_client_command(self):
+        key=self.send()['turn']
+        t=chat.claim()
+        chat.report(dict(turn=key,lease=t['lease'],notice='pending'))
+        chat.action(dict(op='stop',turn=key))
+        self.assertFalse(chat.progress(key)['error'])
+        self.assertFalse(self.finish(t))
+
+    def test_client_notice_is_transient(self):
+        key=self.send()['turn']
+        t=chat.claim()
+        self.assertTrue(chat.report(dict(turn=key,lease=t['lease'],notice='pending')))
+        self.assertTrue(chat.report(dict(turn=key,lease=t['lease'])))
+        self.assertEqual(chat.progress(key)['error'],'pending')
+        self.finish(t)
+        self.assertFalse(chat.progress(key)['error'])

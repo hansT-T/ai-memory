@@ -6,7 +6,6 @@ import uuid
 
 import storage
 import chat_runner as runner
-import public_web
 
 SCHEMA="""
 CREATE TABLE IF NOT EXISTS web_chats(
@@ -85,13 +84,16 @@ def index_turn(db,c,t,legacy=False):
 
 
 def migrate(db):
+    if not db.execute("SELECT 1 FROM meta WHERE key='native_chat_v5'").fetchone():
+        db.execute("UPDATE web_models SET stamp=0")
+        db.execute("INSERT INTO meta VALUES('native_chat_v5','1')")
     if db.execute("SELECT 1 FROM meta WHERE key='web_index_v1'").fetchone():
         return
     for src,native in db.execute("SELECT source,native FROM web_sessions"):
         exclude(db,src,native)
     db.execute("UPDATE web_models SET stamp=0")
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='web_work'").fetchone():
-        db.execute("""UPDATE web_turns SET status='stopped',lease=NULL
+        db.execute("""UPDATE web_turns SET status='stopped',error='',lease=NULL
                       WHERE status IN ('approval','queued','running') AND id IN (SELECT turn FROM web_work)""")
     for t in db.execute("SELECT * FROM web_turns WHERE status='done' ORDER BY chat,seq").fetchall():
         index_turn(db,get(db,t['chat']),t,legacy=True)
@@ -257,7 +259,6 @@ def submit(db,a):
         raise ValueError('网页仅支持聊天，请刷新页面')
     if a.get('query'):
         raise ValueError('搜索已由客户端按需发起，请刷新页面')
-    urls=public_web.links(question)
     # Older tabs may opt out, but cannot override the global preference.
     use_notes=bool(storage.flag(a.get('notes',True)) and storage.options(db)['recall'])
     fork=storage.flag(a.get('fork',False))
@@ -273,18 +274,20 @@ def submit(db,a):
     if cross:
         scopes.append('cross')
     granted={s[0] for s in db.execute('SELECT scope FROM web_grants WHERE chat=? AND source=?',(cid,source))}
-    if (fork or urls or set(scopes)-granted) and a.get('confirm') is not True:
-        return dict(confirm=True,source=source,cross=cross,history=bool(seed),fork=bool(fork),urls=urls)
+    direct=bool(seed and not fork and not c['parent'] and not seq and not a.get('fresh')
+                and seed['source']==source and runner.SESSION.fullmatch(seed['native_id'])
+                and seed['version']==c['seed_version'])
+    if (fork or direct or set(scopes)-granted) and a.get('confirm') is not True:
+        return dict(confirm=True,source=source,cross=cross,history=bool(seed),fork=bool(fork),direct=direct)
     db.executemany('INSERT OR IGNORE INTO web_grants VALUES(?,?,?)',[(cid,source,s) for s in scopes])
-    if a.get('fresh') is True or ('effort' in a and not effort and source=='codex' and
-            db.execute("SELECT 1 FROM web_effort e JOIN web_turns t ON t.id=e.turn WHERE chat=? AND source=?",(cid,source)).fetchone()):
+    # Each App Server process reads the client default when no effort is
+    # supplied. An earlier explicit effort must not discard the native thread.
+    if a.get('fresh') is True:
         db.execute('DELETE FROM web_sessions WHERE chat=? AND source=?',(cid,source))
     token=uid()
     now=time.time()
     db.execute("""INSERT INTO web_turns VALUES (?,?,?,?,?,?,'','queued','',?,?,?,NULL,?)""",
-               (token,cid,seq+1,source,model,question,now,'fork' if fork else 'start',int(use_notes),now))
-    if urls:
-        db.execute("INSERT INTO web_lookup(turn,query) VALUES(?,'')",(token,))
+               (token,cid,seq+1,source,model,question,now,'fork' if fork else 'direct' if direct else 'start',int(use_notes),now))
     if effort:
         db.execute("INSERT INTO web_effort VALUES(?,?)",(token,effort))
     if 'share' in a and not storage.flag(a['share']):
@@ -306,7 +309,7 @@ def action(a):
         elif op=='send':
             return submit(db,a)
         elif op=='stop':
-            db.execute("""UPDATE web_turns SET status='stopped',lease=NULL WHERE id=?
+            db.execute("""UPDATE web_turns SET status='stopped',error='',lease=NULL WHERE id=?
                           AND status IN ('running','queued')""",(storage.string(a['turn'],64),))
         elif op=='rename':
             title=storage.redact(storage.string(a['title'],120))
@@ -357,17 +360,18 @@ def prepare(db,t):
     related=[]
     if t['notes'] and storage.options(db)['recall'] and intelligence.safe(t['question']):
         related=intelligence.recall(t['question'],c['project'],'web',c['id'],connection=db,exclude=c['tid'])
-    fingerprint=storage.identity('client-chat-v3',json.dumps([related,seed['version'] if seed else '']))
+    # Keep a per-provider delivery cursor across switches, never resume a v4
+    # isolated CLI session. A privacy change invalidates previously sent context.
+    private=[r[0] for r in db.execute("SELECT id FROM prefs WHERE shared=0 ORDER BY id")]
+    private.extend(r[0] for r in db.execute("SELECT id FROM memories WHERE shared=0 ORDER BY id"))
+    fingerprint='v5-'+storage.identity('native-chat',json.dumps([private,storage.options(db),t['notes']]))
     prev=db.execute('SELECT * FROM web_sessions WHERE chat=? AND source=?',(c['id'],t['source'])).fetchone()
-    # On resume some CLI versions retain their original instructions. A handoff
-    # or new page needs a fresh native context, never a synthetic user message.
-    lookup=db.execute('SELECT query FROM web_lookup WHERE turn=?',(t['id'],)).fetchone()
     mode,native,cursor='start','',0
-    if t['mode']=='fork':
+    if t['mode'] in ('direct','fork'):
         if not seed or seed['version']!=c['seed_version']:
             raise ValueError('历史已更新，无法使用原生分支')
-        mode,native='fork',seed['native_id']
-    elif prev and prev['notes_hash']==fingerprint and prev['cursor']==t['seq']-1 and not lookup:
+        mode,native=('fork' if t['mode']=='fork' else 'resume'),seed['native_id']
+    elif prev and prev['notes_hash']==fingerprint and prev['cursor']<t['seq']:
         mode,native,cursor='resume',prev['native'],prev['cursor']
     def messages():
         for r in db.execute("""SELECT source,question,answer FROM web_turns WHERE chat=? AND seq>?
@@ -379,14 +383,14 @@ def prepare(db,t):
                                 (c['tid'],c['seed_end'])):
                 yield (r['role'] if r['role']=='user' else seed['source']),r['text']
     context=compact(messages())
+    if related:
+        context['related']=related
     if mode!='resume':
-        if related:
-            context['related']=related
         if c['project']:
             context['project']=re.split(r'[/\\]',c['project'])[-1][:160]
         if seed and seed['summary'] and seed['version']==c['seed_version']:
             context['summary']=seed['summary'][:1200]
-    job=dict(source=t['source'],model=t['model'],mode=mode,native=native,
+    job=dict(source=t['source'],model=t['model'],mode=mode,native=native,project=c['project'],
              context={k:v for k,v in context.items() if v},question=t['question'])
     level=db.execute("SELECT effort FROM web_effort WHERE turn=?",(t['id'],)).fetchone()
     job['effort']=level[0] if level else ''
@@ -410,16 +414,18 @@ def claim():
             db.execute("""UPDATE web_turns SET status='running',lease=?,mode=?,heartbeat=? WHERE id=?""",
                        (lease,job['mode'],time.time(),t['id']))
             return dict(job,turn=t['id'],lease=lease)
-        row=db.execute("SELECT source FROM web_models WHERE status='queued' LIMIT 1").fetchone()
+        row=db.execute("SELECT source,models FROM web_models WHERE status='queued' LIMIT 1").fetchone()
         if row:
             db.execute("UPDATE web_models SET status='running',stamp=? WHERE source=?",(time.time(),row[0]))
-            return dict(source=row[0],catalog=True)
+            return dict(source=row[0],catalog=True,previous=json.loads(row[1]))
 
 
 def exclude(db,source,native):
     if runner.SESSION.fullmatch(native):
         tid=storage.identity(source,native)
-        db.execute('INSERT OR IGNORE INTO web_exclusions VALUES(?)',(tid,))
+        # Continue indexing a pre-existing desktop source. Only suppress new
+        # native mirrors whose canonical history is the web conversation.
+        db.execute('INSERT OR IGNORE INTO web_exclusions SELECT ? WHERE NOT EXISTS (SELECT 1 FROM threads WHERE id=?)',(tid,tid))
 
 
 def report(a):
@@ -444,6 +450,8 @@ def report(a):
             error='原始对话已关闭共享或不可用'
         state='failed' if error else 'done' if 'native' in a else 'running'
         answer=storage.redact(a['answer'],strip=False) if 'answer' in a and not error else t['answer']
+        if state=='running':
+            error=a.get('notice',t['error'])
         if a.get('session'):
             exclude(db,t['source'],a['session'])
         if state=='done' and a['native']:
@@ -453,6 +461,8 @@ def report(a):
         db.execute('UPDATE web_turns SET status=?,answer=?,error=?,heartbeat=?,lease=? WHERE id=?',
                    (state,answer,error,now,a['lease'] if state=='running' else None,t['id']))
         if state=='done':
+            if t['source']=='antigravity' and a.get('actual') and runner.MODEL.fullmatch(a['actual']):
+                db.execute('UPDATE web_turns SET model=? WHERE id=?',(a['actual'],t['id']))
             if 'web' in a:
                 db.execute("""INSERT INTO web_lookup VALUES(?,'',?)
                            ON CONFLICT(turn) DO UPDATE SET result=excluded.result""",
@@ -460,7 +470,7 @@ def report(a):
             index_turn(db,c,db.execute("SELECT * FROM web_turns WHERE id=?",(t['id'],)).fetchone())
         if state!='running':
             db.execute('UPDATE web_chats SET updated=? WHERE id=?',(now,c['id']))
-        return not error
+        return state!='failed'
 
 
 def progress(turn):

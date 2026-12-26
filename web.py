@@ -142,16 +142,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cross-Origin-Resource-Policy','same-origin')
         self.send_header('X-Content-Type-Options','nosniff')
         self.end_headers()
-        before=None
+        before=last_error=None
         last=0
         while True:
             answer=row['answer']
-            if answer!=before or row['status'] not in chat_store.ACTIVE or time.monotonic()-last>5:
+            if answer!=before or row['error']!=last_error or row['status'] not in chat_store.ACTIVE or time.monotonic()-last>5:
                 offset=len(before.encode('utf-16-le'))//2 if before and answer.startswith(before) else 0
                 chunk=answer[len(before):] if offset else answer
                 data=dict(status=row['status'],offset=offset,text=chunk,error=row['error'],mode=row['mode'])
                 self.wfile.write(('data: '+json.dumps(data)+'\n\n').encode())
                 self.wfile.flush()
+                last_error=row['error']
                 before=answer
                 last=time.monotonic()
             if row['status'] not in chat_store.ACTIVE:

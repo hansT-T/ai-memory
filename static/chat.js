@@ -64,6 +64,7 @@ function notice(text){
 function controls(){
   const busy=!!ui.active,c=ui.chat;
   const locked=busy||ui.submitting||c?.blocked;
+  $('stop').textContent=vendor.value==='antigravity'?'停止等待':'停止生成';
   $('send').hidden=busy;$('stop').hidden=!busy;
   $('send').disabled=!!locked||!promptBox.value.trim()||!model.value;
   $('stop').disabled=ui.submitting;
@@ -79,11 +80,12 @@ function controls(){
   const last=c?.turns.filter(t=>t.status==='done').at(-1);
   const switching=(last?.source||c?.seed?.source);
   $('context').textContent=busy?'正在接收回复…':switching&&switching!==vendor.value?'将接力到 '+names[vendor.value]:
-    c?.seed&&!last?($('fork').checked?'使用原生历史':'使用历史副本'):last?'自动衔接上下文':'';
+    c?.seed&&!last?($('fork').checked?'创建原生分支':'发送前确认续聊方式'):last?'自动衔接上下文':'';
 }
 function choose(){
   const src=vendor.value,entry=ui.catalog[src];
   const options=selectModels(entry);
+  project.title=src==='antigravity'?'关联项目用于记忆匹配，新对话位于 Antigravity 专属项目':project.value;
   const loading=!entry||['running','queued'].includes(entry.status);
   model.replaceChildren(...options);
   if(!options.length)model.append(new Option(loading?'正在读取模型…':'暂无模型',''));
@@ -135,7 +137,7 @@ function originCard(c){
     box.append(draw('p','',names[c.seed.source]+' · '+c.seed_end+' 条原始消息'),draw('strong','',c.seed.title));
     if(c.seed.summary)box.append(draw('p','',c.seed.summary));
     box.append(link('/?thread='+c.tid,'查看原始记录 ↗'));
-    if(!c.turns.length)box.append(draw('p','','发送时自动选取近期消息与摘要，原始对话保持不变。'));
+    if(!c.turns.length)box.append(draw('p','','同客户端可续接原会话，跨端使用历史副本。发送前会提示具体方式。'));
   }
   return box;
 }
@@ -171,7 +173,7 @@ function drawTurn(t,last,previous){
     if(seen.size)card.append(sources);
   }
   if(t.status==='failed')card.append(draw('p','warning',t.error));
-  if(t.status==='stopped')card.append(draw('p','stamp','已停止生成，未完成的回复不会用作上下文。'));
+  if(t.status==='stopped')card.append(draw('p','stamp','网页已停止等待。请在客户端检查任务是否仍在运行。'));
   const tools=draw('div','toolrow');
   if(t.answer)tools.append(button('复制',()=>copyText(t.answer),'','copy'));
   if(t.status==='done'){
@@ -201,6 +203,7 @@ function stream(t,output){
     errors=0;
     const r=JSON.parse(e.data),bottom=flow.scrollHeight-flow.scrollTop-flow.clientHeight<105;
     buffer=buffer.slice(0,r.offset)+r.text;
+    if(running(r))notice(r.error);
     output.textContent=buffer||(r.status==='queued'?'等待模型…':'正在生成…');
     if(bottom)flow.scrollTop=flow.scrollHeight;
     if(!running(r)){
@@ -281,9 +284,9 @@ async function picker(){
 }
 async function confirmation(r,key){
   const points=['将本轮消息发送给 '+names[r.source]+' 的 '+key+'，消耗当前登录账号的额度。'];
-  for(const url of r.urls||[])points.push('读取公开链接（可能重定向） '+url);
-  if(r.fork)points.push('将从 Codex 完整原生历史创建独立分支，可能包含网页中未显示的工具上下文。');
-  else if(r.history)points.push('使用所选历史的摘要、近期消息和较早的重点摘录。');
+  if(r.direct)points.push('新消息将直接写入原生会话。项目操作受该客户端的权限设置约束。');
+  else if(r.fork)points.push('将从 Codex 完整原生历史创建独立分支，可能包含网页中未显示的工具上下文。');
+  else if(r.history&&!r.direct)points.push('使用所选历史的摘要、近期消息和较早的重点摘录。');
   if(r.cross)points.push('包括另一客户端已生成的对话内容。切回曾用过的模型时会补充中间的消息。');
   points.push('已发送内容无法撤回。');
   return dialog('确认发送范围',points.map(text=>draw('p','',text)),'确认并发送');

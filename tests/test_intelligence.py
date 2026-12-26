@@ -141,7 +141,7 @@ class AutoMemory(unittest.TestCase):
         rules.write_text('user instructions')
         with patch.multiple(install,CODEX=codex,AGY=agy):
             for path,_,after in install.config_changes():
-                path.write_bytes(after)
+                install.put(path,after)
             self.assertFalse(list(install.config_changes()))
         self.assertTrue(rules.read_text(encoding='utf-8').startswith('user instructions'))
         for f in (codex,agy):
