@@ -1,6 +1,6 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const names = {codex:'Codex', antigravity:'Antigravity'};
+const names = {codex:'Codex', antigravity:'Antigravity', web:'网页对话'};
 const projectName = p => (p || '').split(/[\\/]/).filter(Boolean).pop() || p || '未归类';
 const draw = (tag, cls='', value=null) => {
   const e = document.createElement(tag);
@@ -9,6 +9,7 @@ const draw = (tag, cls='', value=null) => {
   return e;
 };
 function icon(id) {
+  if(id==='web')id='chats';
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   const use = document.createElementNS(svg.namespaceURI, 'use');
   use.setAttribute('href', '#i-' + id);

@@ -316,7 +316,7 @@ function detailBar(item) {
   if(item.count!=null) meta.append(draw('span','',item.count+' 条消息'));
   if(!isMemory()){
     const go=button('继续对话',()=>{
-      if(!item.shared)return toast('这条会话已关闭共享，开启后才可发送给模型');
+      if(!item.shared&&item.source!=='web')return toast('这条会话已关闭共享，开启后才可发送给模型');
       location.href='/chat?from='+encodeURIComponent(item.id);
     },'continue-chat','chats');
     meta.append(go);

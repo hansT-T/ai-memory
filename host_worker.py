@@ -6,7 +6,6 @@ import sys
 import time
 import threading
 import chat_worker
-import workspace
 
 import model_runner
 
@@ -21,10 +20,6 @@ def chat_exchange(action,data):
     cmd=['docker','exec','-i','ai-memory','python','-B','/app/chat_store.py',action]
     return json.loads(subprocess.run(cmd,input=json.dumps(data).encode(),capture_output=True,
                                     timeout=30,check=True).stdout)
-
-
-def publish():
-    chat_exchange('report',dict(workspaces=workspace.public()))
 
 
 def cycle():
@@ -48,7 +43,6 @@ if __name__=='__main__':
         threading.Thread(target=chat_worker.worker,args=(chat_exchange,.8),daemon=True).start()
     while True:
         try:
-            publish()
             active=(args.once and chat_worker.cycle(chat_exchange,.8)) or cycle()
         except (OSError,ValueError,subprocess.SubprocessError):
             if args.once:

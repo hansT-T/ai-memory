@@ -1,4 +1,5 @@
 """Local extraction from direct statements, plus scoped hybrid recall."""
+import contextlib
 import math
 import re
 import time
@@ -89,7 +90,7 @@ def learn(db):
 def corpus(db):
     return db.execute("""SELECT m.tid,m.seq,substr(m.text,1,240) text,m.ts,t.project,t.source,t.native_id
         FROM threads t JOIN prefs p USING(id) JOIN messages m ON t.id=m.tid
-        WHERE p.shared=1 AND m.role='user' ORDER BY m.ts DESC LIMIT 12000""")
+        WHERE p.shared=1 AND m.role='user' ORDER BY m.ts DESC,m.seq DESC LIMIT 12000""")
 
 def digest(text):
     return storage.identity('v1',text)
@@ -140,16 +141,17 @@ def tokens(text):
 def similar_project(a,b):
     return a==b
 
-def recall(query,project,client='',native=''):
+def recall(query,project,client='',native='',*,connection=None,exclude=''):
     """Read the current privacy state and history in one consistent snapshot."""
-    with storage.connect() as db:
-        db.execute('PRAGMA busy_timeout=200')
-        db.execute('BEGIN')
+    with contextlib.nullcontext(connection) if connection is not None else storage.connect() as db:
+        if connection is None:
+            db.execute('PRAGMA busy_timeout=200')
+            db.execute('BEGIN')
         opts=storage.options(db)
         if not opts['recall'] or not query or VAGUE.match(query) or not safe(query):
             return []
         sid=storage.identity(client,native)
-        if db.execute('SELECT 1 FROM prefs WHERE id=? AND shared=0',(sid,)).fetchone():
+        if client!='web' and db.execute('SELECT 1 FROM prefs WHERE id=? AND shared=0',(sid,)).fetchone():
             return []
         query=query[:600]
         if native and (not tokens(query) or re.search('继续|刚才|上次|之前的|接下来|上一版|接着|continue',query,re.I)):
@@ -165,16 +167,28 @@ def recall(query,project,client='',native=''):
         candidates=[]
         seen=set()
         counts=Counter()
+        pending_web={r[0]:r[1] for r in db.execute("""SELECT t.id,s.cursor FROM threads t
+                      JOIN ai_scope s ON t.id=s.tid WHERE t.source='web' AND s.cursor<t.count""")}
+        topics=set()
         for row in corpus(db):
             text=row['text']
             same=similar_project(project,row['project'])
-            if row['tid']==sid or text in seen or not safe(text):
+            if row['tid'] in (sid,exclude) or text in seen or not safe(text):
                 continue
             if not same and (not opts['cross'] or not client or row['source']==client):
                 continue
             # Never resurrect older or suppressed decisions through automatic history.
-            if any(fact(s) for s in re.split(r'[。\n！!；;]',text)):
-                continue
+            facts=[x for x in (fact(s) for s in re.split(r'[。\n！!；;]',text)) if x]
+            if facts:
+                # Allow a new web decision to be recalled before its first extraction.
+                # Respect older suppressed/edited topics and never replay superseded facts.
+                if row['tid'] not in pending_web or row['seq']<pending_web[row['tid']]:
+                    continue
+                keys={'auto-'+storage.identity(row['project'],kind+':'+re.sub(r'\s+','',key.casefold()))
+                      for kind,key,_ in facts}
+                if keys & topics or any(db.execute('SELECT 1 FROM learned WHERE id=?',(k,)).fetchone() for k in keys):
+                    continue
+                topics.update(keys)
             seen.add(text)
             common=words & tokens(text)
             if len(synonyms)>=2:
@@ -228,6 +242,8 @@ def recall(query,project,client='',native=''):
                   WHERE idx MATCH ? AND p.shared=1 AND t.id<>? AND m.role='assistant'
                   AND length(m.text)<=6000 ORDER BY m.ts DESC LIMIT 40""",(literal,sid))
             for reply in replies:
+                if reply['tid']==exclude:
+                    continue
                 same=reply['project']==project
                 if not same and (not opts['cross'] or not client or reply['source']==client):
                     continue
@@ -269,7 +285,7 @@ def recall(query,project,client='',native=''):
                 JOIN threads t ON t.id=s.tid JOIN prefs p USING(id)
                 WHERE t.project=? AND t.id<>? AND p.shared=1 AND s.summary<>''
                 ORDER BY s.updated DESC LIMIT 100''',(project,sid)):
-                if r['id'] in used or not safe(r['summary']):
+                if r['id']==exclude or r['id'] in used or not safe(r['summary']):
                     continue
                 common=words & tokens(r['summary'])
                 if rank(common,True,0,r['updated']):

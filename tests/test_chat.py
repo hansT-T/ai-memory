@@ -11,6 +11,9 @@ import chat_store as chat
 import chat_worker as worker
 import model_runner
 import storage
+import ai_jobs
+import intelligence
+import memory_mcp
 
 CID='917bd111-2e6c-46e6-9000-ee3fde5c0796'
 AID='564efa16-220a-4e66-bc63-c77188cdd124'
@@ -179,6 +182,121 @@ class Chats(unittest.TestCase):
         self.assertEqual(storage.threads({'source':'antigravity'})['total'],0)
 
 
+    def test_reopen_history_and_web_index_without_duplicates(self):
+        a=dict(op='create',tid=self.tid)
+        self.cid=chat.action(a)['chat']
+        self.assertEqual(chat.action(a)['chat'],self.cid)
+        self.send(question='WinterHarbor 城镇叫什么？',confirm=True)
+        self.finish(chat.claim(),'银桦镇')
+        tid=chat.detail(self.cid)['indexed']
+        self.assertEqual(chat.action(dict(a,tid=tid))['chat'],self.cid)
+        self.assertEqual(chat.action(a)['chat'],self.cid)
+        branch=chat.action(dict(op='create',parent=self.cid,end=1))['chat']
+        self.assertNotEqual(branch,self.cid)
+        self.assertFalse(chat.detail(branch)['indexed'])
+        self.assertEqual(storage.threads(dict(source='web'))['total'],1)
+        self.assertEqual(len(storage.thread(tid)['messages']),2)
+        storage.update_thread(dict(id=self.tid,shared=False))
+        self.assertFalse(storage.thread(tid)['thread']['shared'])
+        with self.assertRaises(ValueError):
+            storage.update_thread(dict(id=tid,shared=True))
+
+    def test_web_search_and_recall_and_revocation(self):
+        self.send(question='WinterHarbor 想取个地名')
+        self.finish(chat.claim(),'银桦镇')
+        parent=self.cid
+        tid=chat.detail(self.cid)['indexed']
+        hit=memory_mcp.call('search_history',dict(project='',source='web',q='银桦镇'))
+        self.assertEqual(hit['items'][0]['id'],tid)
+        self.cid=chat.action(dict(op='create'))['chat']
+        for expected in (True,False):
+            self.send('antigravity','WinterHarbor 地名是什么？',notes=True,confirm=True)
+            task=chat.claim()
+            self.assertEqual('银桦镇' in str(task['context'].get('related',[])),expected)
+            self.finish(task,'ok')
+            storage.update_thread(dict(id=tid,shared=False))
+        self.assertEqual(task['mode'],'start')
+        self.assertFalse(memory_mcp.call('search_history',dict(project='',q='银桦镇'))['total'])
+        chat.action(dict(op='delete',chat=parent))
+        self.assertFalse(storage.threads(dict(q='银桦镇'))['total'])
+
+    def test_web_background_splits_providers(self):
+        self.send(question='WinterHarbor')
+        self.finish(chat.claim(),'银桦镇')
+        self.send('antigravity','SpringLake',confirm=True)
+        self.finish(chat.claim(),'夏湖')
+        tid=chat.detail(self.cid)['indexed']
+        ai_jobs.action(dict(op='queue',ids=[tid]))
+        for src,word,other in [('codex','银桦镇','夏湖'),('antigravity','夏湖','银桦镇')]:
+            task=ai_jobs.claim()
+            self.assertEqual(task['source'],src)
+            self.assertIn(word,str(task['packet']))
+            self.assertNotIn(other,str(task['packet']))
+            ai_jobs.finish(task,dict(items=[],summary=word))
+        self.assertIsNone(ai_jobs.claim())
+        job=next(j for j in ai_jobs.dashboard()['jobs'] if j['id']==tid)
+        self.assertEqual(job['cursor'],4)
+        self.assertIn('银桦镇',job['summary'])
+        self.assertIn('夏湖',job['summary'])
+
+    def test_no_execution_and_effort_validation(self):
+        with self.assertRaises(ValueError):
+            self.send(workspace='old-id')
+        self.assertRaises(ValueError,chat.action,dict(op='decision'))
+        chat.report(dict(source='codex',catalog={'one':'Test'},efforts={'one':['low','ultra']}))
+        self.assertRaises(ValueError,self.send,effort='max')
+        self.send(effort='ultra')
+        task=chat.claim()
+        self.assertEqual(task['effort'],'ultra')
+        self.finish(task)
+        self.assertEqual(chat.detail(self.cid)['turns'][0]['effort'],'ultra')
+        variants={'gemini-foo-low':'Foo (Low)','gemini-foo-high':'Foo (High)'}
+        levels=runner.effort_options('antigravity',None,variants)
+        chat.report(dict(source='antigravity',catalog=variants,efforts=levels))
+        self.assertRaises(ValueError,self.send,'antigravity',model='gemini-foo-high',effort='ultra')
+        self.send('antigravity',model='gemini-foo-high',effort='low',confirm=True)
+        self.assertEqual(chat.claim()['model'],'gemini-foo-low')
+
+    def test_private_and_failed_turns(self):
+        self.send(question='PrivateTopic',share=False)
+        self.finish(chat.claim())
+        self.send(question='failed')
+        task=chat.claim()
+        chat.report(dict(turn=task['turn'],lease=task['lease'],error='failed'))
+        self.assertEqual(storage.threads(dict(source='web'))['total'],1)
+        self.assertEqual(storage.threads(dict(source='web'),True)['total'],0)
+        self.assertEqual(len(storage.thread(chat.detail(self.cid)['indexed'])['messages']),2)
+        self.assertFalse(intelligence.recall('PrivateTopic','','codex'))
+
+    def test_pending_decision_and_long_term(self):
+        self.send(question='数据库默认使用 SQLite。')
+        self.finish(chat.claim())
+        self.assertIn('SQLite',str(intelligence.recall('数据库','','antigravity')))
+        intelligence.maintain()
+        self.assertIn('SQLite',str(storage.memories({},True)))
+        self.assertIn('SQLite',str(intelligence.recall('数据库','','codex')))
+
+    def test_legacy_private_migration_and_native_exclusion(self):
+        self.send(question='Legacy example')
+        self.finish(chat.claim())
+        with storage.connect() as db:
+            db.execute("DELETE FROM meta WHERE key='web_index_v1'")
+            db.execute("DELETE FROM prefs WHERE id IN (SELECT id FROM threads WHERE source='web')")
+            db.execute("DELETE FROM threads WHERE source='web'")
+            db.execute("DELETE FROM ai_scope")
+        storage.init()
+        storage.init()
+        self.assertEqual(storage.threads(dict(source='web'))['total'],1)
+        self.assertEqual(storage.threads(dict(source='web'),True)['total'],0)
+        def sample(home):
+            yield dict(id=AID,version='1',project='/test',load=lambda:[
+                dict(role='user',ts=123,text='should not be imported')])
+        with storage.connect() as db:
+            chat.exclude(db,'antigravity',AID)
+        storage.sync(providers={'antigravity':sample})
+        self.assertFalse(storage.threads(dict(source='antigravity'))['total'])
+
+
 class Transports(unittest.TestCase):
     def test_model_visibility(self):
         raw=json.dumps(dict(models=[dict(slug='x',visibility='list'),dict(slug='h',visibility='hide')]))
@@ -193,14 +311,18 @@ class Transports(unittest.TestCase):
         def channel(cmd,cwd,active):
             commands.extend(cmd)
             yield lambda p,*args:packets.append(p),iter(events)
-        job=dict(source=source,mode='resume',native=CID,question='QUESTION',model='one',context={})
+        job=dict(source=source,mode='resume',native=CID,question='QUESTION',model='one',context={},effort='high')
         updates=[]
         with patch.object(runner,'channel',channel),patch.object(model_runner,'logged_in',return_value=['CLI']):
             result=runner.run(job,updates.append,lambda:True)
         self.assertEqual(result,dict(native=CID,answer='abc'))
         self.assertIn('a',updates)
         self.assertNotIn('QUESTION',str(commands))
-        self.assertIn('QUESTION',str(packets))
+        if source=='codex':
+            self.assertEqual(packets[-1]['params']['input'][0]['text'],'QUESTION')
+            self.assertEqual(packets[-1]['params']['effort'],'high')
+        else:
+            self.assertEqual(packets[-1]['message']['content'],'QUESTION')
         return commands,packets
 
     def test_codex_stream_and_sandbox(self):

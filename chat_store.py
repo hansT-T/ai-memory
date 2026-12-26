@@ -6,7 +6,6 @@ import uuid
 
 import storage
 import chat_runner as runner
-import coding_store as coding
 
 SCHEMA="""
 CREATE TABLE IF NOT EXISTS web_chats(
@@ -24,11 +23,20 @@ CREATE TABLE IF NOT EXISTS web_grants(
  PRIMARY KEY(chat,source,scope));
 CREATE TABLE IF NOT EXISTS web_models(
  source TEXT PRIMARY KEY,models TEXT,error TEXT,stamp REAL,status TEXT);
+CREATE TABLE IF NOT EXISTS web_exclusions(tid TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS web_effort(
+ turn TEXT PRIMARY KEY REFERENCES web_turns(id) ON DELETE CASCADE, effort TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS web_levels(source TEXT PRIMARY KEY, levels TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS web_entries(
+ tid TEXT REFERENCES threads(id) ON DELETE CASCADE, seq INTEGER, turn TEXT UNIQUE,
+ source TEXT NOT NULL, PRIMARY KEY(tid,seq));
+CREATE TABLE IF NOT EXISTS web_summaries(
+ tid TEXT REFERENCES threads(id) ON DELETE CASCADE, source TEXT, summary TEXT, PRIMARY KEY(tid,source));
+CREATE INDEX IF NOT EXISTS by_web_origin ON web_chats(tid,parent);
 CREATE INDEX IF NOT EXISTS by_web_status ON web_turns(status,stamp);
 """
-SCHEMA+=coding.SCHEMA
 TURN_FIELDS='id,seq,source,model,question,answer,status,error,stamp,mode,notes'
-ACTIVE=('queued','running','approval')
+ACTIVE=('queued','running')
 
 
 def uid():
@@ -52,6 +60,40 @@ def origin(db,tid):
     return row
 
 
+def index_turn(db,c,t,legacy=False):
+    """Append each genuine exchange once. Never index copied context or CLI prompts."""
+    if t['mode']=='copy' or t['status']!='done' or not t['answer']:
+        return
+    tid=storage.identity('web',c['id'])
+    db.execute("INSERT OR IGNORE INTO prefs(id,shared) VALUES(?,?)",(tid,int(not legacy)))
+    db.execute("INSERT OR IGNORE INTO threads VALUES(?,'web',?,?,?,?,?,0)",
+               (tid,c['id'],t['id'],c['project'],c['title'],t['stamp']))
+    seq=db.execute('SELECT count FROM threads WHERE id=?',(tid,)).fetchone()[0]
+    if not db.execute("INSERT OR IGNORE INTO web_entries VALUES(?,?,?,?)",
+                      (tid,seq,t['id'],t['source'])).rowcount:
+        return
+    db.executemany('INSERT INTO messages VALUES(?,?,?,?,?)',[
+        (tid,seq,'user',t['stamp'],t['question']),(tid,seq+1,'assistant',t['heartbeat'],t['answer'])])
+    db.execute("UPDATE threads SET count=?,version=?,updated=?,title=? WHERE id=?",
+               (seq+2,t['id'],t['heartbeat'],c['title'],tid))
+    db.execute("""INSERT OR IGNORE INTO ai_scope(tid,eligible)
+                  SELECT id,shared FROM prefs WHERE id=?""",(tid,))
+
+
+def migrate(db):
+    if db.execute("SELECT 1 FROM meta WHERE key='web_index_v1'").fetchone():
+        return
+    for src,native in db.execute("SELECT source,native FROM web_sessions"):
+        exclude(db,src,native)
+    db.execute("UPDATE web_models SET stamp=0")
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='web_work'").fetchone():
+        db.execute("""UPDATE web_turns SET status='stopped',lease=NULL
+                      WHERE status IN ('approval','queued','running') AND id IN (SELECT turn FROM web_work)""")
+    for t in db.execute("SELECT * FROM web_turns WHERE status='done' ORDER BY chat,seq").fetchall():
+        index_turn(db,get(db,t['chat']),t,legacy=True)
+    db.execute("INSERT OR IGNORE INTO meta VALUES('web_index_v1','1')")
+
+
 def create(db,a):
     cid=uid()
     parent=storage.string(a.get('parent',''),64)
@@ -65,8 +107,21 @@ def create(db,a):
         origin(db,tid)
     else:
         tid=storage.string(a.get('tid',''),64)
+        if tid:
+            web=db.execute("SELECT native_id FROM threads WHERE source='web' AND id=?",(tid,)).fetchone()
+            if web:
+                return get(db,web[0])['id']
         seed=origin(db,tid)
         if seed:
+            # action() serializes concurrent clicks. Preserve explicit branches.
+            existing=db.execute("""SELECT id FROM web_chats c WHERE tid=? AND parent=''
+                ORDER BY EXISTS(SELECT 1 FROM web_turns WHERE chat=c.id) DESC,updated DESC,id LIMIT 1""",
+                (tid,)).fetchone()
+            if existing:
+                db.execute("""UPDATE web_chats SET seed_end=?,seed_version=?,project=?
+                    WHERE id=? AND NOT EXISTS(SELECT 1 FROM web_turns WHERE chat=?)""",
+                    (seed['count'],seed['version'],seed['project'],existing[0],existing[0]))
+                return existing[0]
             project,count,version,title=[seed[k] for k in ('project','count','version','title')]
         else:
             project=storage.string(a.get('project',''),4096)
@@ -87,15 +142,18 @@ def create(db,a):
 
 def detail(cid):
     with storage.connect() as db:
-        recover(db)
-        db.commit()
         db.execute('BEGIN')
         c=dict(get(db,cid))
         if c['parent'] and not db.execute("SELECT 1 FROM web_chats WHERE id=?",(c['parent'],)).fetchone():
             c['parent']=''
         c['turns']=[dict(t) for t in db.execute('SELECT '+TURN_FIELDS+' FROM web_turns WHERE chat=? ORDER BY seq',(cid,))]
+        levels=dict(db.execute("SELECT turn,effort FROM web_effort JOIN web_turns ON turn=id WHERE chat=?",(cid,)))
         for t in c['turns']:
-            coding.details(db,t)
+            t['effort']=levels.get(t['id'],'')
+        tid=storage.identity('web',cid)
+        pref=db.execute('SELECT shared FROM prefs WHERE id=?',(tid,)).fetchone()
+        c['shared']=bool(pref[0]) if pref else True
+        c['indexed']=tid if db.execute("SELECT 1 FROM threads WHERE id=?",(tid,)).fetchone() else ''
         c['seed']=None
         if c['tid']:
             try:
@@ -113,7 +171,6 @@ def detail(cid):
 
 def recover(db):
     now=time.time()
-    coding.recover(db,now)
     db.execute("""UPDATE web_turns SET status='failed',error='服务中断或宿主机未连接，请重试',
                    lease=NULL WHERE (status='running' AND heartbeat<?)
                    OR (status='queued' AND heartbeat<?)""",(now-100,now-600))
@@ -125,12 +182,25 @@ def overview(q=''):
     with storage.connect() as db:
         models={r['source']:dict(models=json.loads(r['models']),error=r['error'],status=r['status'])
                 for r in db.execute('SELECT * FROM web_models')}
-        items=[dict(c) for c in db.execute("""SELECT c.id,c.title,c.project,c.updated,c.parent,
+        for src,levels in db.execute("SELECT source,levels FROM web_levels"):
+            if src in models:
+                models[src]['efforts']=json.loads(levels)
+        items=[dict(c) for c in db.execute("""SELECT c.id,c.title,c.project,c.updated,c.parent,c.tid,
                    (SELECT status FROM web_turns WHERE chat=c.id ORDER BY seq DESC LIMIT 1) status
                    FROM web_chats c WHERE instr(lower(title||project),lower(?)) OR EXISTS(
                    SELECT 1 FROM web_turns WHERE chat=c.id AND instr(lower(question||answer),lower(?)))
-                   ORDER BY c.updated DESC""",(storage.string(q,200),q))]
-        return dict(items=items,sources=models,workspaces=coding.roots(db))
+                   ORDER BY EXISTS(SELECT 1 FROM web_turns WHERE chat=c.id) DESC,c.updated DESC,c.id""",(storage.string(q,200),q))]
+        # Hide redundant empty legacy continuations without deleting any records.
+        seen=set()
+        visible=[]
+        for item in items:
+            tid=item.pop('tid')
+            if tid and not item['parent']:
+                if tid in seen and not item['status']:
+                    continue
+                seen.add(tid)
+            visible.append(item)
+        return dict(items=visible,sources=models)
 
 
 def refresh_models(db,force):
@@ -167,19 +237,25 @@ def submit(db,a):
     catalog=db.execute("SELECT models FROM web_models WHERE source=?",(source,)).fetchone()
     if not catalog or model not in json.loads(catalog[0]):
         raise ValueError('所选模型已不可用，请刷新列表')
+    effort=storage.string(a.get('effort',''),32)
+    levels=db.execute("SELECT levels FROM web_levels WHERE source=?",(source,)).fetchone()
+    allowed=json.loads(levels[0]).get(model,[]) if levels else []
+    if effort and (effort not in runner.EFFORTS or effort not in allowed):
+        raise ValueError('此模型不支持所选思考强度，请刷新模型列表')
+    if source=='antigravity' and effort:
+        model=model.rpartition('-')[0]+'-'+effort
+        if model not in json.loads(catalog[0]):
+            raise ValueError('此强度对应的模型不可用')
     last=db.execute("SELECT seq,status FROM web_turns WHERE chat=? ORDER BY seq DESC LIMIT 1",(cid,)).fetchone()
     seq=last['seq'] if last else 0
     if seq!=a['after'] or (last and last['status'] in ACTIVE):
         raise ValueError('会话已更新或正在回复，请刷新')
     if seed and seed['project']!=c['project']:
         raise ValueError('来源项目已变更，请从历史重新创建分支')
-    use_notes=bool(c['project'] and storage.flag(a.get('notes',False)))
+    if a.get('workspace'):
+        raise ValueError('网页仅支持聊天，请刷新页面')
+    use_notes=bool(storage.flag(a.get('notes',False)) and storage.options(db)['recall'])
     fork=storage.flag(a.get('fork',False))
-    key=storage.string(a.get('workspace',''),64)
-    if key:
-        path=coding.project(db,key)
-        if fork:
-            raise ValueError('项目操作请使用上下文副本')
     if fork and (source!='codex' or not seed or seed['source']!='codex'
             or seed['version']!=c['seed_version'] or not runner.SESSION.fullmatch(seed['native_id'])
             or db.execute("SELECT 1 FROM web_turns WHERE chat=? AND status='done'",(cid,)).fetchone()):
@@ -187,27 +263,28 @@ def submit(db,a):
     cross=bool((seed and seed['source']!=source) or db.execute(
         "SELECT 1 FROM web_turns WHERE chat=? AND status='done' AND source<>?",(cid,source)).fetchone())
     scopes=[]
-    if key:
-        scopes.append('work:'+key)
     if seed:
         scopes.append('history')
     if cross:
         scopes.append('cross')
     if use_notes:
-        scopes.append('notes')
+        scopes.append('related-v1')
     granted={s[0] for s in db.execute('SELECT scope FROM web_grants WHERE chat=? AND source=?',(cid,source))}
     if (fork or set(scopes)-granted) and a.get('confirm') is not True:
-        return dict(confirm=True,source=source,cross=cross,history=bool(seed),notes=use_notes,
-                    fork=bool(fork),folder=path if key else '')
+        return dict(confirm=True,source=source,cross=cross,history=bool(seed),notes=use_notes,fork=bool(fork))
     db.executemany('INSERT OR IGNORE INTO web_grants VALUES(?,?,?)',[(cid,source,s) for s in scopes])
-    if a.get('fresh') is True:
+    if a.get('fresh') is True or ('effort' in a and not effort and source=='codex' and
+            db.execute("SELECT 1 FROM web_effort e JOIN web_turns t ON t.id=e.turn WHERE chat=? AND source=?",(cid,source)).fetchone()):
         db.execute('DELETE FROM web_sessions WHERE chat=? AND source=?',(cid,source))
     token=uid()
     now=time.time()
     db.execute("""INSERT INTO web_turns VALUES (?,?,?,?,?,?,'','queued','',?,?,?,NULL,?)""",
                (token,cid,seq+1,source,model,question,now,'fork' if fork else 'start',int(use_notes),now))
-    if key:
-        db.execute('INSERT INTO web_work VALUES(?,?,?)',(token,key,path))
+    if effort:
+        db.execute("INSERT INTO web_effort VALUES(?,?)",(token,effort))
+    if 'share' in a and not db.execute("SELECT 1 FROM threads WHERE source='web' AND native_id=?",(cid,)).fetchone():
+        db.execute("INSERT INTO prefs(id,shared) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET shared=excluded.shared",
+                   (storage.identity('web',cid),storage.flag(a['share'])))
     title=question.splitlines()[0][:80] if not seq and c['title']=='新对话' else c['title']
     db.execute('UPDATE web_chats SET title=?,updated=? WHERE id=?',(title,now,cid))
     return dict(turn=token,chat=cid)
@@ -224,22 +301,23 @@ def action(a):
             return dict(chat=create(db,a))
         elif op=='send':
             return submit(db,a)
-        elif op=='decision':
-            coding.decide(db,a)
-        elif op=='diff':
-            return coding.request_diff(db,a['workspace'])
-        elif op=='read_diff':
-            return coding.read_diff(db,a['diff'])
         elif op=='stop':
             db.execute("""UPDATE web_turns SET status='stopped',lease=NULL WHERE id=?
-                          AND status IN ('running','queued','approval')""",(storage.string(a['turn'],64),))
+                          AND status IN ('running','queued')""",(storage.string(a['turn'],64),))
         elif op=='rename':
             title=storage.redact(storage.string(a['title'],120))
             if not title:
                 raise ValueError('标题不能为空')
             db.execute('UPDATE web_chats SET title=? WHERE id=?',(title,get(db,a['chat'])['id']))
+            db.execute("UPDATE threads SET title=? WHERE source='web' AND native_id=?",(title,a['chat']))
         elif op=='delete':
-            db.execute('DELETE FROM web_chats WHERE id=?',(get(db,a['chat'])['id'],))
+            cid=get(db,a['chat'])['id']
+            tid=storage.identity('web',cid)
+            for table in ('ai_jobs','ai_live','ai_scope'):
+                db.execute('DELETE FROM '+table+' WHERE tid=?',(tid,))
+            db.execute("DELETE FROM threads WHERE id=? AND source='web'",(tid,))
+            db.execute('DELETE FROM prefs WHERE id=?',(tid,))
+            db.execute('DELETE FROM web_chats WHERE id=?',(cid,))
         else:
             raise ValueError('未知操作')
     return dict(ok=True)
@@ -269,18 +347,21 @@ def compact(rows):
 def prepare(db,t):
     c=get(db,t['chat'])
     seed=origin(db,c['tid'])
-    work=coding.claim(db,t['id'])
     if seed and seed['project']!=c['project']:
         raise ValueError('来源项目已变更')
-    notes=project_notes(db,c) if t['notes'] else []
-    fingerprint=storage.identity('context',json.dumps([notes,seed['version'] if seed else '']))
+    import intelligence
+    notes,related=[],[]
+    if t['notes'] and storage.options(db)['recall'] and intelligence.safe(t['question']):
+        notes=project_notes(db,c)
+        related=intelligence.recall(t['question'],c['project'],'web',c['id'],connection=db,exclude=c['tid'])
+    fingerprint=storage.identity('context',json.dumps([notes,related,seed['version'] if seed else '']))
     prev=db.execute('SELECT * FROM web_sessions WHERE chat=? AND source=?',(c['id'],t['source'])).fetchone()
     mode,native,cursor='start','',0
     if t['mode']=='fork':
         if not seed or seed['version']!=c['seed_version']:
             raise ValueError('历史已更新，无法使用原生分支')
         mode,native='fork',seed['native_id']
-    elif not work and prev and prev['notes_hash']==fingerprint:
+    elif prev and prev['notes_hash']==fingerprint:
         mode,native,cursor='resume',prev['native'],prev['cursor']
     def messages():
         for r in db.execute("""SELECT source,question,answer FROM web_turns WHERE chat=? AND seq>?
@@ -293,6 +374,8 @@ def prepare(db,t):
                 yield (r['role'] if r['role']=='user' else seed['source']),r['text']
     context=compact(messages())
     if mode!='resume':
+        if related:
+            context['related']=related
         if notes:
             context['project_memory']=notes
         if c['project']:
@@ -301,8 +384,8 @@ def prepare(db,t):
             context['summary']=seed['summary'][:1200]
     job=dict(source=t['source'],model=t['model'],mode=mode,native=native,
              context={k:v for k,v in context.items() if v},question=t['question'])
-    if work:
-        job['work']=work
+    level=db.execute("SELECT effort FROM web_effort WHERE turn=?",(t['id'],)).fetchone()
+    job['effort']=level[0] if level else ''
     return job,fingerprint
 
 
@@ -310,9 +393,6 @@ def claim():
     with storage.connect() as db:
         db.execute('BEGIN IMMEDIATE')
         recover(db)
-        diff=coding.claim_diff(db)
-        if diff:
-            return diff
         t=db.execute("SELECT * FROM web_turns WHERE status='queued' ORDER BY stamp LIMIT 1").fetchone()
         if t:
             try:
@@ -332,17 +412,18 @@ def claim():
             return dict(source=row[0],catalog=True)
 
 
+def exclude(db,source,native):
+    if runner.SESSION.fullmatch(native):
+        tid=storage.identity(source,native)
+        db.execute('INSERT OR IGNORE INTO web_exclusions VALUES(?)',(tid,))
+
+
 def report(a):
     with storage.connect() as db:
         db.execute('BEGIN IMMEDIATE')
-        if 'diff' in a:
-            db.execute("UPDATE web_diffs SET state='done',result=? WHERE id=? AND state='running'",
-                       (coding.clean(a['text']),a['diff']))
-            return True
-        if 'workspaces' in a:
-            db.execute("INSERT OR REPLACE INTO meta VALUES ('web_projects',?)",(json.dumps(a['workspaces']),))
-            return True
         if 'catalog' in a:
+            db.execute("INSERT OR REPLACE INTO web_levels VALUES(?,?)",
+                       (a['source'],json.dumps(a.get('efforts',{}))))
             error=a.get('error','')
             db.execute("""UPDATE web_models SET models=?,error=?,stamp=?,status=? WHERE source=?""",
                        (json.dumps(a['catalog']),error,time.time(),'failed' if error else 'ready',a['source']))
@@ -358,19 +439,17 @@ def report(a):
                    WHERE id=? AND project=? AND shared=1""",(c['tid'],c['project'])).fetchone():
             error='原始对话已关闭共享或不可用'
         state='failed' if error else 'done' if 'native' in a else 'running'
-        if not error and ('proposal' in a or 'effect' in a):
-            try:
-                state=coding.record(db,t['id'],a)
-                if state=='failed':
-                    error='操作未完成，请核对操作记录'
-            except ValueError as exc:
-                state,error='failed',str(exc)
         answer=storage.redact(a['answer']) if 'answer' in a and not error else t['answer']
+        if a.get('session'):
+            exclude(db,t['source'],a['session'])
         if state=='done' and a['native']:
+            exclude(db,t['source'],a['native'])
             db.execute("INSERT OR REPLACE INTO web_sessions VALUES(?,?,?,?,?)",
                        (c['id'],t['source'],a['native'],t['seq'],a['lease'][32:]))
         db.execute('UPDATE web_turns SET status=?,answer=?,error=?,heartbeat=?,lease=? WHERE id=?',
                    (state,answer,error,now,a['lease'] if state=='running' else None,t['id']))
+        if state=='done':
+            index_turn(db,c,db.execute("SELECT * FROM web_turns WHERE id=?",(t['id'],)).fetchone())
         if state!='running':
             db.execute('UPDATE web_chats SET updated=? WHERE id=?',(now,c['id']))
         return not error

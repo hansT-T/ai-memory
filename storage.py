@@ -88,6 +88,7 @@ def init():
     with connect() as db:
         db.execute('PRAGMA journal_mode=WAL')
         db.executescript(SCHEMA+ai_store.SCHEMA+chat_store.SCHEMA)
+        chat_store.migrate(db)
         ai_store.register(db)
         db.execute("INSERT OR IGNORE INTO meta VALUES('ai_start',?)",(time.time(),))
     if os.name!='nt':
@@ -122,6 +123,8 @@ def sync(home=None, providers=None):
         for item in items:
             try:
                 sid = identity(source, item['id'])
+                if re.search(r'(?:^|[/\\])ai-memory-chat-[\w-]+$',str(item.get('project',''))):
+                    continue
                 seen.add(sid)
                 v = INDEX_VERSION + str(item['version'])
                 if versions.get(sid) == v:
@@ -142,6 +145,9 @@ def sync(home=None, providers=None):
                 proj = project_path(item.get('project'))
                 updated = max(row[3] for row in data) or number(item.get('updated')) or time.time()
                 with connect() as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    if db.execute("SELECT 1 FROM web_exclusions WHERE tid=?",(sid,)).fetchone():
+                        continue
                     db.execute('INSERT OR IGNORE INTO prefs(id) VALUES (?)', (sid,))
                     db.execute('DELETE FROM threads WHERE id=?', (sid,))
                     db.execute('INSERT INTO threads VALUES (?,?,?,?,?,?,?,?)',
@@ -187,7 +193,7 @@ def stats():
             automatic=db.execute('SELECT count(*) FROM learned JOIN memories USING(id) WHERE locked=0').fetchone()[0],
             vectors=db.execute('SELECT count(*) FROM embeddings WHERE length(vector)>0').fetchone()[0],
             count=sum(sources.values()), projects=projects, sources=[
-            dict(source=x,count=sources.get(x,0),configured=bool(sources.get(x))) for x in SOURCES],
+            dict(source=x,count=sources.get(x,0),configured=bool(sources.get(x))) for x in (*SOURCES,'web')],
             memories=db.execute('SELECT COUNT(*) FROM memories').fetchone()[0],
             favorites=db.execute('SELECT COUNT(*) FROM threads JOIN prefs USING(id) WHERE favorite=1').fetchone()[0],
             synced_at=float(meta.get('synced_at',0)),errors=json.loads(meta.get('errors','[]')))
@@ -278,12 +284,22 @@ def update_thread(args):
     if not updates:
         raise ValueError('没有要修改的内容')
     with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        web=db.execute("SELECT native_id FROM threads WHERE id=? AND source='web'",(sid,)).fetchone()
+        if web and updates.get('shared')==1:
+            import chat_store
+            chat_store.origin(db,chat_store.get(db,web[0])['tid'])
         if updates.get('shared')==0:
+            # A continuation may quote its private source. Never re-enable it implicitly.
+            for entry in db.execute("SELECT id FROM web_chats WHERE tid=?",(sid,)).fetchall():
+                child=identity('web',entry[0])
+                db.execute("UPDATE prefs SET shared=0 WHERE id=?",(child,))
+                db.execute("DELETE FROM ai_jobs WHERE tid=?",(child,))
             db.execute('DELETE FROM ai_live WHERE tid=?',(sid,))
             db.execute("UPDATE ai_jobs SET status='cancelled',lease=NULL WHERE tid=? AND status IN ('running','queued')",(sid,))
             linked=' WHERE chat IN (SELECT id FROM web_chats WHERE tid=?)'
             db.execute("UPDATE web_turns SET status='stopped',lease=NULL"+linked+
-                       " AND status IN ('running','queued','approval')",(sid,))
+                       " AND status IN ('running','queued')",(sid,))
             db.execute('DELETE FROM web_sessions'+linked,(sid,))
             db.execute('DELETE FROM web_grants'+linked,(sid,))
         if not db.execute('UPDATE prefs SET '+','.join(k+'=?' for k in updates)+' WHERE id=?', [*updates.values(),sid]).rowcount:

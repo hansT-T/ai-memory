@@ -39,12 +39,33 @@ def enqueue_due(db):
         schedule(db,row['tid'],False)
 
 
+def provider(db,t):
+    if t['source']!='web':
+        return t['source']
+    row=db.execute("""SELECT source FROM web_entries WHERE tid=? AND seq<=?
+                      ORDER BY seq DESC LIMIT 1""",(t['id'],t['cursor'])).fetchone()
+    if not row or row[0] not in storage.SOURCES:
+        raise ValueError('网页会话缺少模型来源')
+    return row[0]
+
+
 def prepare(db,t,end):
     # Process prior turns only once. Split long conversations into bounded chunks.
     if end>t['count'] or any(intelligence.OPTOUT.search(m[0]) or runner.MARKER in m[0] for m in db.execute(
             "SELECT text FROM messages WHERE tid=? AND role='user'",(t['id'],))):
         raise ValueError('来源已变化、要求跳过记忆或来自内部任务')
     start=t['cursor']
+    prior=t['summary']
+    if t['source']=='web':
+        # Do not pass one provider's turns or summaries to another background worker.
+        src=provider(db,t)
+        boundary=db.execute("""SELECT min(seq) FROM web_entries
+            WHERE tid=? AND seq>? AND source<>?""",(t['id'],start,src)).fetchone()[0]
+        if boundary is not None:
+            end=min(end,boundary)
+        summary=db.execute('SELECT summary FROM web_summaries WHERE tid=? AND source=?',
+                           (t['id'],src)).fetchone()
+        prior=summary[0] if summary else ''
     history=[]
     used=0
     cursor=start
@@ -60,9 +81,9 @@ def prepare(db,t,end):
         cursor=msg['seq']+1
         history.append(dict(seq=msg['seq'],role=msg['role'],text=text))
         used+=len(text)
-    notes=store.old_notes(db,t)
+    notes={} if t['source']=='web' else store.old_notes(db,t)
     old=[dict(id='M'+str(i),title=v['title'],body=v['body']) for i,v in enumerate(notes.values())]
-    packet=dict(prior=t['summary'][:1200],messages=history,old=old)
+    packet=dict(prior=prior[:1200],messages=history,old=old)
     return packet,notes,cursor
 
 
@@ -98,18 +119,22 @@ def claim():
                         raise ValueError('不在自动整理范围')
                     if t['updated']>now-60*cfg['idle']:
                         continue
+                src=provider(db,t)
+                if db.execute("SELECT 1 FROM ai_blocks WHERE source=?",(src,)).fetchone():
+                    continue
                 packet,notes,cursor=prepare(db,t,job['upto'])
             except ValueError as exc:
                 db.execute("UPDATE ai_jobs SET status='skipped',error=?,stamp=? WHERE tid=?",(str(exc),now,tid))
                 continue
             if not packet['messages']:
                 db.execute("UPDATE ai_scope SET cursor=? WHERE tid=?",(cursor,tid))
-                db.execute("UPDATE ai_jobs SET status='done',stamp=? WHERE tid=?",(now,tid))
+                db.execute("UPDATE ai_jobs SET status=?,stamp=? WHERE tid=?",
+                           ('queued' if cursor<job['upto'] else 'done',now,tid))
                 continue
             lease=uuid.uuid4().hex+digest(packet,notes,cursor)
             db.execute("UPDATE ai_jobs SET status='running',stamp=?,lease=? WHERE tid=?",(now,lease,tid))
-            db.execute('INSERT INTO ai_calls VALUES(?,?)',(now,t['source']))
-            return dict(tid=tid,source=t['source'],lease=lease,packet=packet)
+            db.execute('INSERT INTO ai_calls VALUES(?,?)',(now,src))
+            return dict(tid=tid,source=src,lease=lease,packet=packet)
 
 
 def finish(task,result=None,error=''):
@@ -145,6 +170,10 @@ def finish(task,result=None,error=''):
                     raise ValueError('bad item')
                 item=dict(item,target=ids[item['target']] if item['target'] else '')
                 store.propose(db,t,item,allowed,'cli',notes)
+            if t['source']=='web' and summary:
+                db.execute('INSERT OR REPLACE INTO web_summaries VALUES(?,?,?)',(tid,provider(db,t),summary))
+                summary='\n'.join(f'{src} · {text}' for src,text in db.execute(
+                    'SELECT source,summary FROM web_summaries WHERE tid=? ORDER BY source',(tid,)))
             db.execute('UPDATE ai_scope SET cursor=?, summary=?,updated=? WHERE tid=?',
                        (cursor,summary or t['summary'],now,tid))
             state='queued' if cursor<job['upto'] else 'done'
@@ -155,7 +184,7 @@ def finish(task,result=None,error=''):
             message=FAIL
             if isinstance(exc,runner.RunnerError):
                 message=str(exc)
-                db.execute('INSERT OR REPLACE INTO ai_blocks VALUES (?,?)',(t['source'],message))
+                db.execute('INSERT OR REPLACE INTO ai_blocks VALUES (?,?)',(provider(db,t),message))
         db.execute("UPDATE ai_jobs SET status=?,error=?,stamp=?,lease=NULL WHERE tid=?",
                    (state,message,now,tid))
 

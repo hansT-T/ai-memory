@@ -35,29 +35,6 @@ def fixture(home):
     (source/'sample.jsonl').write_text(''.join(json.dumps(x)+'\n' for x in items),encoding='utf-8')
 
 
-def docker_project():
-    # Exercise the actual host-worker bridge without a CLI login or project mount.
-    with tempfile.TemporaryDirectory() as tmp:
-        root=Path(tmp).resolve()/'demo'
-        root.mkdir()
-        env=dict(os.environ,SHIYI_HOME=str(root.parent/'state'))
-        subprocess.run(['git','init','-q'],cwd=root,check=True)
-        (root/'host-only.txt').write_text('demo')
-        def worker():
-            subprocess.run([sys.executable,'-B','host_worker.py','--once'],env=env,check=True)
-        subprocess.run([sys.executable,'-B','workspace.py','add',str(root)],env=env,check=True)
-        worker()
-        projects=get('chat')['workspaces']
-        assert list(projects.values())==[str(root)]
-        token=get('chat',dict(op='diff',workspace=next(iter(projects))))['diff']
-        worker()
-        result=get('chat',dict(op='read_diff',diff=token))
-        assert result['status']=='done' and 'host-only.txt' in result['text'],result
-        subprocess.run([sys.executable,'-B','workspace.py','remove',str(root)],env=env,check=True)
-        worker()
-        assert not get('chat')['workspaces']
-
-
 def verify():
     for _ in range(80):
         try:
@@ -91,7 +68,7 @@ def verify():
     get('ai',dict(op='cancel',id=tid))
     assert get('ai')['used']==0
     if '--docker' in sys.argv:
-        docker_project()
+        subprocess.run([sys.executable,'-B','host_worker.py','--once'],check=True)
     try:
         client.open(Request(url+'status',headers={'Origin':'https://untrusted.invalid'}))
         raise AssertionError('foreign origin accepted')

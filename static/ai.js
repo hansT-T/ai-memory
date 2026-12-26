@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id);
-const names={codex:'Codex',antigravity:'Antigravity'};
+const names={codex:'Codex',antigravity:'Antigravity',web:'网页对话'};
 const states={queued:'等待中',running:'整理中',done:'已完成',failed:'失败',cancelled:'已取消',skipped:'已跳过'};
 const types={add:'新增',merge:'合并',replace:'替换',conflict:'冲突',duplicate:'重复'};
 const tabs={review:'候选与冲突',summary:'会话摘要',knowledge:'项目知识',tasks:'整理任务',history:'处理记录',settings:'设置'};
@@ -129,7 +129,7 @@ function render(){
 function settings(){
   const cfg={...data.settings},form=el('article');
   form.append(el('h2','模型与隐私'),el('p','各客户端只整理自己的会话。登录失败或额度不足时暂停该来源，不会自动切换供应商。'));
-  for(const [k,name] of Object.entries(names)){
+  for(const [k,name] of Object.entries(names).filter(([key])=>key!=='web')){
     form.append(el('p',name+'　'+(data.external?'宿主机执行':data.cli[k]?'已检测到命令行程序，实际运行时检查登录':'未找到命令行程序'),'quote'));
   }
   function field(k,label,type='checkbox',max=100){

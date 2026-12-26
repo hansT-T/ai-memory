@@ -2,7 +2,6 @@
 import threading
 import time
 import chat_runner as runner
-import workspace
 
 wake=threading.Event()
 
@@ -11,24 +10,16 @@ def cycle(exchange,interval=.08):
     job=exchange('claim',None)
     if not job:
         return False
-    if 'diff' in job:
-        try:
-            root,_=workspace.resolve(job['key'])
-            text=workspace.diff(root,lambda:True)
-        except (OSError,ValueError) as exc:
-            text=str(exc) if isinstance(exc,ValueError) else '无法获取差异，请检查 Git 和工作目录'
-        exchange('report',dict(diff=job['diff'],text=text))
-        return True
     error=''
     if job.get('catalog'):
-        models={}
+        models,efforts={},{}
         try:
-            models=runner.catalog(job['source'])
+            models,efforts=runner.catalog(job['source'])
         except runner.RunnerError as exc:
             error=str(exc)
         except Exception:
             error='无法加载模型列表，请检查 CLI'
-        exchange('report',dict(source=job['source'],catalog=models,error=error))
+        exchange('report',dict(source=job['source'],catalog=models,efforts=efforts,error=error))
         return True
 
     key=dict(turn=job['turn'],lease=job['lease'])
@@ -44,15 +35,10 @@ def cycle(exchange,interval=.08):
             raise runner.Stopped()
         return True
     try:
-        work=job.get('work') or {}
-        if 'action' in work:
-            try:
-                effect=workspace.execute(work['key'],work['action'],flush)
-            except (ValueError,OSError) as exc:
-                effect=dict(error=True,output=str(exc) if isinstance(exc,ValueError) else '请检查路径、文件和操作权限')
-            result=dict(effect=effect,step=work['step'])
-        else:
-            result=runner.run(job,flush,flush)
+        def register(native):
+            if not exchange('report',dict(key,session=native)):
+                raise runner.Stopped()
+        result=runner.run(dict(job,register=register),flush,flush)
     except runner.Stopped:
         return True
     except runner.RunnerError as exc:
