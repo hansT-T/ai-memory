@@ -6,6 +6,7 @@ import uuid
 
 import model_runner as runner
 import storage
+import memory_layers
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ai_scope(
@@ -36,12 +37,16 @@ CREATE VIEW IF NOT EXISTS shared_memories AS
      LEFT JOIN prefs p ON p.id=t.id WHERE l.mid=m.id AND
      (t.id IS NULL OR p.shared<>1 OR t.project<>m.project));
 """
-DEFAULTS=dict(auto=False,paused=False,live=True,limit=20,idle=15,merge=True)
+DEFAULTS=dict(auto=False,paused=False,live=True,limit=20,idle=15,merge=True,organizer='antigravity',model='gemini-4-neon-low')
 
 
 def settings(db):
     row=db.execute("SELECT value FROM meta WHERE key='ai_policy'").fetchone()
-    return {**DEFAULTS,**(json.loads(row[0]) if row else {})}
+    if not row:
+        return DEFAULTS.copy()
+    # Do not send an existing installation's Codex queue to another account
+    # without choosing unified processing on that installation.
+    return {**DEFAULTS,'organizer':'original',**json.loads(row[0])}
 
 
 def configure(db, values):
@@ -56,6 +61,8 @@ def configure(db, values):
     if values.get('auto') and not cfg['auto']:
         db.execute("INSERT OR IGNORE INTO meta VALUES ('ai_start',?)",(time.time(),))
         register(db)
+    if values.get('organizer',cfg['organizer']) not in ('antigravity','original') or not runner.valid_model(values.get('model',cfg['model'])):
+        raise ValueError('请选择有效的整理方式和 Gemini 模型')
     cfg.update(values)
     db.execute("INSERT OR REPLACE INTO meta VALUES ('ai_policy',?)",(json.dumps(cfg),))
     if not cfg['auto']:
@@ -94,20 +101,24 @@ def clean(value,limit,optional=False):
 
 
 def snapshot(row):
-    return storage.identity(row['id'],json.dumps([row[k] for k in ('title','body','updated','project','thread_id')]))
+    # Retain the v5 fingerprint until a user explicitly edits a profile.
+    keys=('title','body','updated','project','thread_id')
+    if row['changed']!=row['updated'] or row['expires'] or row['state']!='active':
+        keys+=('layer','state','changed','expires')
+    return storage.identity(row['id'],json.dumps([row[k] for k in keys]))
 
 
-def old_notes(db, thread):
-    """Never send another provider's records, unlinked manual notes or unselected legacy data."""
-    rows=db.execute("""SELECT m.*,l.locked,e.ts AS evidence_ts FROM shared_memories m
+def old_notes(db, thread, unified=False):
+    """Keep unlinked manual notes, private sources and unrelated legacy data out."""
+    rows=db.execute("""SELECT m.*,l.locked,e.ts AS evidence_ts FROM active_memories m
       JOIN threads t ON t.id=m.thread_id JOIN ai_scope s ON s.tid=t.id
       JOIN learned l ON m.id=l.id AND l.locked=0
       LEFT JOIN messages e ON e.tid=t.id AND e.seq=l.seq AND e.role='user'
-      WHERE m.project=? AND t.project=m.project AND t.source=? AND (s.eligible=1 OR m.thread_id=?)
+      WHERE m.project=? AND t.project=m.project AND (? OR t.source=?) AND (s.eligible=1 OR m.thread_id=?)
       AND NOT EXISTS(SELECT 1 FROM ai_links a JOIN threads ot ON a.tid=ot.id
           JOIN ai_scope os ON os.tid=ot.id WHERE a.mid=m.id AND
-          (ot.source<>t.source OR (os.eligible=0 AND os.tid<>?)))
-      ORDER BY m.updated DESC LIMIT 60""",(thread['project'],thread['source'],thread['id'],thread['id']))
+          ((?=0 AND ot.source<>t.source) OR (os.eligible=0 AND os.tid<>?)))
+      ORDER BY m.updated DESC LIMIT 60""",(thread['project'],unified,thread['source'],thread['id'],unified,thread['id']))
     result={}
     for row in rows:
         try:
@@ -162,7 +173,7 @@ def propose(db,thread,item,allowed,origin,notes):
             return 'protected'
         if mid not in notes:
             # Compare other existing same-topic memories locally, never in the CLI prompt.
-            match=db.execute('SELECT * FROM shared_memories WHERE id=? AND project=?',(mid,project)).fetchone()
+            match=db.execute('SELECT * FROM active_memories WHERE id=? AND project=?',(mid,project)).fetchone()
             if not match:
                 return 'protected'
             notes={**notes,mid:match}
@@ -193,7 +204,14 @@ def propose(db,thread,item,allowed,origin,notes):
         extra=normalized(body)[len(normalized(current['body'])):].strip('。；，,.;')
         if supported(extra,evidence):
             return decide(db,pid,True)
+    if (action=='replace' and explicit and origin=='cli' and current and current['layer']=='待办'
+            and normalized(current['title'].partition(' · ')[2])==normalized(subject)
+            and kind=='进展' and re.search(r'已完成|已解决|已验收|已上线|已部署',body)
+            and not re.search(r'未|没|否|不|尚|计划|预计|如果|假设|取消',evidence)
+            and msg['ts']>(current['evidence_ts'] or current['updated'])):
+        return decide(db,pid,True)
     if (action=='replace' and explicit and origin=='cli' and current and current['locked']==0
+            and not (current['layer']=='待办' and kind=='进展')
             and msg['ts']>(current['evidence_ts'] or current['updated'])
             and re.search('更正|纠正|改为|改用|改成|替换|instead',evidence,re.I)):
         return decide(db,pid,True)
@@ -229,7 +247,7 @@ def decide(db,pid,accept):
         previous=None
         if row['target']:
             mid=row['target']
-            previous=db.execute("""SELECT m.* FROM shared_memories m JOIN learned l USING(id)
+            previous=db.execute("""SELECT m.* FROM active_memories m JOIN learned l USING(id)
                 WHERE m.id=? AND m.project=? AND l.locked=0""",(mid,row['project'])).fetchone()
             if not previous or snapshot(previous)!=row['snapshot']:
                 raise ValueError('目标已变化、隐藏或被手动接管，请重新核对')
@@ -238,6 +256,8 @@ def decide(db,pid,accept):
             if db.execute('SELECT 1 FROM learned WHERE id=?',(mid,)).fetchone():
                 raise ValueError('该主题已存在或已被删除')
         write_revision(db,mid,row['kind']+' · '+row['subject'],row['body'],thread,row['seq'],previous)
+        if previous and previous['layer']=='待办' and row['kind']=='进展' and row['action']=='replace':
+            memory_layers.update(db,mid,dict(state='done'))
         db.execute('UPDATE proposals SET target=? WHERE id=?',(mid,pid))
     state='accepted' if accept else 'rejected'
     db.execute('UPDATE proposals SET state=? WHERE id=?',(state,pid))
@@ -245,7 +265,7 @@ def decide(db,pid,accept):
 
 
 def rollback(db,mid,revision):
-    old=db.execute('SELECT * FROM shared_memories WHERE id=?',(mid,)).fetchone()
+    old=db.execute('SELECT * FROM active_memories WHERE id=?',(mid,)).fetchone()
     row=db.execute('SELECT * FROM revisions WHERE id=? AND revision=?',(mid,revision)).fetchone()
     if not old or not row:
         raise ValueError('记忆或来源未共享')

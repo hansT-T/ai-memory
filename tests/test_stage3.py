@@ -39,7 +39,7 @@ class Stage3(unittest.TestCase):
         self.sources={}
         with storage.connect() as db:
             db.execute("UPDATE meta SET value=? WHERE key='ai_start'",(time.time()-7200,))
-        jobs.action(dict(op='settings',values=dict(auto=True)))
+        jobs.action(dict(op='settings',values=dict(auto=True,organizer='original')))
 
     def add(self,name,*texts,agent='codex',age=1800,project='/src'):
         current=time.time()-age

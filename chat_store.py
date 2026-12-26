@@ -249,7 +249,7 @@ def submit(db,a):
         model=model.rpartition('-')[0]+'-'+effort
         if model not in json.loads(catalog[0]):
             raise ValueError('此强度对应的模型不可用')
-    last=db.execute("SELECT seq,status FROM web_turns WHERE chat=? ORDER BY seq DESC LIMIT 1",(cid,)).fetchone()
+    last=db.execute("SELECT seq,status,error,mode FROM web_turns WHERE chat=? ORDER BY seq DESC LIMIT 1",(cid,)).fetchone()
     seq=last['seq'] if last else 0
     if seq!=a['after'] or (last and last['status'] in ACTIVE):
         raise ValueError('会话已更新或正在回复，请刷新')
@@ -274,11 +274,19 @@ def submit(db,a):
     if cross:
         scopes.append('cross')
     granted={s[0] for s in db.execute('SELECT scope FROM web_grants WHERE chat=? AND source=?',(cid,source))}
-    direct=bool(seed and not fork and not c['parent'] and not seq and not a.get('fresh')
+    # A previously failed first resume (including the v5 generic error)
+    # never delivered the question. Retry the same native session unless the
+    # user explicitly chose a copy. A changed seed needs fresh confirmation.
+    retry_original=bool(last and last['mode']=='resume' and last['error'] in (runner.BUSY,runner.LOST)
+                        and not db.execute("SELECT 1 FROM web_turns WHERE chat=? AND status='done'",(cid,)).fetchone())
+    direct=bool(seed and not fork and not c['parent'] and (not seq or retry_original) and not a.get('fresh')
                 and seed['source']==source and runner.SESSION.fullmatch(seed['native_id'])
-                and seed['version']==c['seed_version'])
+                and (retry_original or seed['version']==c['seed_version']))
     if (fork or direct or set(scopes)-granted) and a.get('confirm') is not True:
         return dict(confirm=True,source=source,cross=cross,history=bool(seed),fork=bool(fork),direct=direct)
+    if direct and retry_original:
+        db.execute("UPDATE web_chats SET seed_version=?,seed_end=? WHERE id=?",
+                   (seed['version'],seed['count'],cid))
     db.executemany('INSERT OR IGNORE INTO web_grants VALUES(?,?,?)',[(cid,source,s) for s in scopes])
     # Each App Server process reads the client default when no effort is
     # supplied. An earlier explicit effort must not discard the native thread.
@@ -363,7 +371,7 @@ def prepare(db,t):
     # Keep a per-provider delivery cursor across switches, never resume a v4
     # isolated CLI session. A privacy change invalidates previously sent context.
     private=[r[0] for r in db.execute("SELECT id FROM prefs WHERE shared=0 ORDER BY id")]
-    private.extend(r[0] for r in db.execute("SELECT id FROM memories WHERE shared=0 ORDER BY id"))
+    private.extend(r[0] for r in db.execute("SELECT id FROM memory_status WHERE shared=0 OR state NOT IN ('active','doing') ORDER BY id"))
     fingerprint='v5-'+storage.identity('native-chat',json.dumps([private,storage.options(db),t['notes']]))
     prev=db.execute('SELECT * FROM web_sessions WHERE chat=? AND source=?',(c['id'],t['source'])).fetchone()
     mode,native,cursor='start','',0
@@ -409,8 +417,10 @@ def claim():
                 db.execute("UPDATE web_turns SET status='failed',error=? WHERE id=?",(str(e),t['id']))
                 return
             lease=uid()+fingerprint
-            # Only return a saved session to the pool if the whole turn succeeds.
-            db.execute('DELETE FROM web_sessions WHERE chat=? AND source=?',(t['chat'],t['source']))
+            # A writer conflict happens before register(). Keep a Codex
+            # binding until the server has actually accepted the resume.
+            if job['source']!='codex' or job['mode']!='resume':
+                db.execute('DELETE FROM web_sessions WHERE chat=? AND source=?',(t['chat'],t['source']))
             db.execute("""UPDATE web_turns SET status='running',lease=?,mode=?,heartbeat=? WHERE id=?""",
                        (lease,job['mode'],time.time(),t['id']))
             return dict(job,turn=t['id'],lease=lease)
@@ -453,6 +463,7 @@ def report(a):
         if state=='running':
             error=a.get('notice',t['error'])
         if a.get('session'):
+            db.execute('DELETE FROM web_sessions WHERE chat=? AND source=?',(t['chat'],t['source']))
             exclude(db,t['source'],a['session'])
         if state=='done' and a['native']:
             exclude(db,t['source'],a['native'])

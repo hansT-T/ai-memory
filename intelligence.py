@@ -6,6 +6,7 @@ import time
 from collections import Counter
 import storage
 import ai_store
+import memory_layers
 import vectors
 from portable_vectors import concepts
 
@@ -72,6 +73,8 @@ def learn(db):
             old=db.execute("""SELECT l.*,m.body,m.thread_id FROM learned l LEFT JOIN memories m USING(id)
                               WHERE l.id=?""",(mid,)).fetchone()
             if old:
+                if db.execute("SELECT 1 FROM memory_status WHERE id=? AND state NOT IN ('active','doing')",(mid,)).fetchone():
+                    continue
                 if db.execute('SELECT 1 FROM ai_links WHERE mid=?',(mid,)).fetchone():
                     continue
                 if old['locked'] or (stamp,tid,seq)<=(old['stamp'],old['thread_id'],old['seq']):
@@ -154,6 +157,24 @@ def recall(query,project,client='',native='',*,connection=None,exclude=''):
         if client!='web' and db.execute('SELECT 1 FROM prefs WHERE id=? AND shared=0',(sid,)).fetchone():
             return []
         query=query[:600]
+        if project and re.fullmatch(r'(?:请|帮我)?(?:继续(?:之前的|上次的|当前)?(?:工作|项目|任务|开发)?|接下来(?:做什么|呢)?|项目进度|还有什么没完成|continue)[？?。！! ]*',query,re.I):
+            groups=memory_layers.progress(db,project)
+            checkpoint=[]
+            for group in ('doing','pending','milestones','summaries','decisions','completed'):
+                for entry in groups[group]:
+                    if entry.get('thread_id',entry['id']) in (sid,exclude):
+                        continue
+                    body=entry.get('body') or entry.get('summary','')
+                    if not safe(body) or not safe(entry['title']):
+                        continue
+                    label={'doing':'进行中','pending':'待办','completed':'已完成','summaries':'会话摘要'}.get(group,entry.get('layer'))
+                    checkpoint.append(dict(source='shiyi',project=project,id=entry['id'],
+                        title=label+' · '+entry['title'][:60],memory=body[:260]))
+                    break
+            if checkpoint:
+                return checkpoint[:3]
+        retired=set(map(tuple,db.execute('SELECT tid,seq FROM retired_evidence')))
+        retired_threads={tid for tid,_ in retired}
         if native and (not tokens(query) or re.search('继续|刚才|上次|之前的|接下来|上一版|接着|continue',query,re.I)):
             for row in db.execute("""SELECT substr(text,1,200) FROM messages WHERE tid=? AND role='user'
                                     ORDER BY seq DESC LIMIT 6""",(sid,)):
@@ -173,7 +194,7 @@ def recall(query,project,client='',native='',*,connection=None,exclude=''):
         for row in corpus(db):
             text=row['text']
             same=similar_project(project,row['project'])
-            if row['tid'] in (sid,exclude) or text in seen or not safe(text):
+            if (row['tid'],row['seq']) in retired or row['tid'] in (sid,exclude) or text in seen or not safe(text):
                 continue
             if not same and (not opts['cross'] or not client or row['source']==client):
                 continue
@@ -217,12 +238,12 @@ def recall(query,project,client='',native='',*,connection=None,exclude=''):
             score=rank(common,same,scores.get(key,0),row['ts'])
             if score:
                 matches.append((score,row,False))
-        notes=db.execute("""SELECT m.*,t.source FROM shared_memories m LEFT JOIN threads t ON m.thread_id=t.id
+        notes=db.execute("""SELECT m.*,t.source FROM active_memories m LEFT JOIN threads t ON m.thread_id=t.id
               LEFT JOIN prefs p ON p.id=t.id WHERE m.shared=1 AND (m.thread_id IS NULL OR p.shared=1)
               ORDER BY m.updated DESC""")
         for row in notes:
             text=row['title']+' '+row['body'][:400]
-            same=similar_project(project,row['project'])
+            same=similar_project(project,row['project']) or (row['layer']=='全局' and opts['cross'])
             if not safe(text) or not same and (not opts['cross'] or not client or not row['source'] or row['source']==client):
                 continue
             common=words & tokens(text)
@@ -242,7 +263,7 @@ def recall(query,project,client='',native='',*,connection=None,exclude=''):
                   WHERE idx MATCH ? AND p.shared=1 AND t.id<>? AND m.role='assistant'
                   AND length(m.text)<=6000 ORDER BY m.ts DESC LIMIT 40""",(literal,sid))
             for reply in replies:
-                if reply['tid']==exclude:
+                if reply['tid']==exclude or (reply['tid'],reply['seq']-1) in retired:
                     continue
                 same=reply['project']==project
                 if not same and (not opts['cross'] or not client or reply['source']==client):
@@ -285,7 +306,7 @@ def recall(query,project,client='',native='',*,connection=None,exclude=''):
                 JOIN threads t ON t.id=s.tid JOIN prefs p USING(id)
                 WHERE t.project=? AND t.id<>? AND p.shared=1 AND s.summary<>''
                 ORDER BY s.updated DESC LIMIT 100''',(project,sid)):
-                if r['id']==exclude or r['id'] in used or not safe(r['summary']):
+                if r['id']==exclude or r['id'] in retired_threads or r['id'] in used or not safe(r['summary']):
                     continue
                 common=words & tokens(r['summary'])
                 if rank(common,True,0,r['updated']):

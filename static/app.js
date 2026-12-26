@@ -335,13 +335,13 @@ async function show(row) {
         resetView(); renderNav(); refresh(row.thread_id);
       },'link','chats'));
       tools.append(button('复制记忆',()=>copyText(row.body),'icon-button','copy'));
-      content.append(tools,prose(row.body));
+      content.append(tools,draw('p','hint',row.layer+' · '+({active:'有效',doing:'进行中',done:'已完成',expired:'已过期',archived:'已归档'}[row.state]||'有效')),prose(row.body));
       if (row.revision) {
         const info=draw('details','versions');
         info.append(draw('summary','', (row.locked?'已手动接管':'自动提炼')+' · 共 '+row.revision+' 个版本'));
         for(const version of row.versions) {
           const note=draw('div');
-          note.append(draw('p','',version.body),button('v'+version.revision+' · '+time(version.stamp,true)+' · 查看来源',()=>{
+          note.append(draw('p','',version.body),button('v'+version.revision+(version.revision===row.revision?' · 当前版本':' · 已被替代')+' · '+time(version.stamp,true)+' · 查看来源',()=>{
             resetView(); renderNav(); refresh(version.tid);
           },'link'));
           if (row.shared && version.body!==row.body) {

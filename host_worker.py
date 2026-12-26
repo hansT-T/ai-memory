@@ -28,7 +28,7 @@ def cycle():
         return False
     reply={'task':{'tid':job['tid'],'lease':job['lease']}}
     try:
-        reply['result']=model_runner.run(job['source'],job['packet'])
+        reply['result']=model_runner.run(job['source'],job['packet'],job.get('model',''))
     except model_runner.RunnerError as exc:
         reply['error']=str(exc)
     bridge('finish',reply)

@@ -53,6 +53,15 @@ def verify():
     for asset in ('ai','ai.js','ai.css','chat','chat.js','chat.css','markdown.js'):
         with client.open(url[:-4]+asset,timeout=4) as res:
             assert res.status==200 and res.read()
+    probe=get('memory',dict(body='OrchidTask',project='',layer='待办'))['id']
+    assert any(r['id']==probe for r in get('progress')['pending'])
+    for state,group in [('doing','doing'),('done','completed'),('archived',None)]:
+        get('ai',dict(op='lifecycle',id=probe,state=state))
+        if group:
+            assert any(r['id']==probe for r in get('progress')[group])
+        else:
+            assert 'OrchidTask' not in str(get('progress'))
+    get('memory',dict(id=probe,delete=True))
     panel=get('ai')
     cid=get('chat',dict(op='create',tid=panel['jobs'][0]['id']))['chat']
     assert get('chat?id='+cid)['seed']['source']==panel['jobs'][0]['source']

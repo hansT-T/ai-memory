@@ -10,6 +10,7 @@ import sqlite3
 import time
 import uuid
 import ai_store
+import memory_layers
 from model_runner import MARKER, CHAT_MARKER
 from runtime_paths import data_dir, history_home, project_path
 
@@ -89,7 +90,7 @@ def init():
     BASE.mkdir(mode=0o700, parents=True, exist_ok=True)
     with connect() as db:
         db.execute('PRAGMA journal_mode=WAL')
-        db.executescript(SCHEMA+ai_store.SCHEMA+chat_store.SCHEMA)
+        db.executescript(SCHEMA+ai_store.SCHEMA+chat_store.SCHEMA+memory_layers.SCHEMA)
         chat_store.migrate(db)
         ai_store.register(db)
         db.execute("INSERT OR IGNORE INTO meta VALUES('ai_start',?)",(time.time(),))
@@ -318,9 +319,9 @@ def memories(args,mcp=False):
         cond.append("instr(lower(title||char(10)||body),lower(?))>0")
         params.append(q)
     if mcp:
-        cond.append("memories.id IN (SELECT id FROM shared_memories)")
+        cond.append("memories.id IN (SELECT id FROM active_memories)")
     with connect() as db:
-        rows=db.execute('SELECT memories.*,learned.revision,learned.locked FROM memories LEFT JOIN learned USING(id)'+(' WHERE '+' AND '.join(cond) if cond else '')+' ORDER BY updated DESC',params).fetchall()
+        rows=db.execute('SELECT memories.*,learned.revision,learned.locked FROM memory_status memories LEFT JOIN learned USING(id)'+(' WHERE '+' AND '.join(cond) if cond else '')+' ORDER BY updated DESC',params).fetchall()
         items=[view(r) for r in rows]
         if not mcp:
             for item in items:
@@ -348,6 +349,7 @@ def edit_memory(args):
             db.execute('DELETE FROM ai_links WHERE mid=?',(sid,))
             db.execute('DELETE FROM proposals WHERE target=?',(sid,))
             db.execute('DELETE FROM revisions WHERE id=?',(sid,))
+            db.execute('DELETE FROM memory_profile WHERE id=?',(sid,))
             db.execute('DELETE FROM memories WHERE id=?',(sid,))
         else:
             title=redact(string(args.get('title',''),220))
@@ -371,4 +373,6 @@ def edit_memory(args):
                                (sid,revision,tid,learned['seq'],now,body))
             db.execute('INSERT OR REPLACE INTO memories VALUES(?,?,?,?,?,?,?)',
                        (sid,title or body.splitlines()[0][:90],body,project,time.time(),flag(args.get('shared',True)),tid))
+            if 'layer' in args or 'days' in args:
+                memory_layers.update(db,sid,args)
     return {'ok':True,'id':sid}

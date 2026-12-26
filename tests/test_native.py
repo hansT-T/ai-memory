@@ -182,3 +182,12 @@ class Native(unittest.TestCase):
             current=json.loads(cfg.read_bytes())
             self.assertTrue(current['plugins']['sample'])
             self.assertTrue(current['sidecars']['existing']['enabled'])
+
+    def test_busy_writer_is_not_lost_or_replayed(self):
+        self.job.update(mode='resume',native=SID)
+        self.play([dict(id=1,result={}),dict(id=2,error={
+            'code':-32600,'message':f'thread {SID} already has an active writer'})])
+        with self.assertRaisesRegex(runner.RunnerError,'占用') as err:
+            runner.run(self.job,self.updates.append,lambda:True)
+        self.assertNotIn(SID,str(err.exception))
+        self.assertEqual(self.sent[-1]['method'],'thread/resume')

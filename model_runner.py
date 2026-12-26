@@ -1,6 +1,7 @@
 """Run only the vendor CLIs, with their own login. No SDK, private endpoints or key store access."""
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -10,7 +11,7 @@ import tempfile
 
 MARKER = '[ai-memory:worker:v3]'
 CHAT_MARKER = '[ai-memory:chat:v4]'
-KINDS = ('偏好','决策','背景','环境','解决方案','经验','进展','待办','约束')
+KINDS = ('临时','技术知识','偏好','决策','背景','环境','解决方案','经验','进展','待办','约束')
 ACTIONS = ('add','merge','replace','conflict','duplicate')
 TIMEOUT = 150
 
@@ -31,6 +32,10 @@ INSTRUCTIONS = MARKER + """
 items 最多 8 条，提炼长期有效的用户偏好、技术决策、适用范围、已验证经验或进度。没有则空数组。
 每项 subject 用稳定主题名（60 字内），body 为独立短句（300 字内），reason 写判断理由（120 字内）。
 evidence 必须是 messages 中支撑该判断的用户消息 seq 整数；只有明确确认才标 confirmed=true。
+按用途选 kind。技术结论用技术知识，长期选择用决策，具体下一步用待办，已证实的里程碑用进展，
+明确短期有效的工作约定用临时（7天），个人习惯用偏好。subject 同一事项保持一致。
+已完成的待办用 replace 指向旧待办，kind 设为进展并引用用户明确的完成陈述。
+摘要简述目标、当前进度、已完成的事项、有效决策、下一步，避免沿用已被纠正的旧结论。
 不要记录示例、临时提问、推测、凭据或敏感个人资料。分清不同设备、项目或情景。
 与 old 对比：新事实 add 且 target 为空字符串；语义相同 duplicate，互补 merge（body 含合并后完整内容），
 明确纠正 replace，矛盾或不确定 conflict。以上四类 target 必须原样使用 old 的 id。每个主题只给一个判断。
@@ -124,7 +129,12 @@ def agy_args():
             '--input-format','stream-json','--output-format','stream-json']
 
 
-def run(source, packet):
+def valid_model(value):
+    return isinstance(value,str) and (value in ('', 'flash', 'flash_lite', 'pro') or
+        bool(re.fullmatch(r'gemini-[a-z0-9_.-]{1,90}',value)))
+
+
+def run(source, packet, model=''):
     prompt=INSTRUCTIONS+json.dumps(packet,ensure_ascii=False)
     with tempfile.TemporaryDirectory(prefix='ai-memory-') as tmp:
         cli=logged_in(source,tmp)
@@ -137,7 +147,9 @@ def run(source, packet):
                   '--output-schema',str(schema),'-']
             raw=communicate(cli+args,prompt.encode(),tmp,TIMEOUT)
         else:
-            args=agy_args()+['--json-schema',str(schema)]
+            if not valid_model(model):
+                raise RunnerError('整理模型无效')
+            args=agy_args()+(['--model',model] if model else [])+['--json-schema',str(schema)]
             line=json.dumps({'event':'user','message':{'content':prompt}})+'\n'
             raw=communicate(cli+args,line.encode(),tmp,TIMEOUT)
         try:

@@ -5,6 +5,7 @@
 !chat_store.py
 !chat_worker.py
 !ai_store.py
+!memory_layers.py
 !ai_jobs.py
 !model_runner.py
 !main.py

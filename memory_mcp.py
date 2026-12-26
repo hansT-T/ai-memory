@@ -7,6 +7,7 @@ from runtime_paths import project_path
 import storage
 import intelligence
 import ai_store
+import memory_layers
 import model_runner
 
 VERSIONS=('2025-11-25','2025-06-18','2025-03-26','2024-11-05')
@@ -59,19 +60,20 @@ def context(project,tasks):
     if project=='*':
         raise ValueError('请指定单个项目')
     with storage.connect() as db:
-        notes=[dict(r) for r in db.execute("""SELECT id,title,substr(body,1,400) body,thread_id FROM shared_memories
-            WHERE project=? AND (?=0 OR title LIKE '待办%') ORDER BY updated DESC LIMIT 15""",(project,tasks))]
-        summaries=[] if tasks else [dict(r) for r in db.execute("""SELECT t.id,t.source,s.summary FROM ai_scope s
-            JOIN threads t ON s.tid=t.id JOIN prefs p USING(id)
-            WHERE p.shared=1 AND t.project=? AND s.summary<>'' ORDER BY s.updated DESC LIMIT 6""",(project,))]
-    return dict(memories=notes,summaries=summaries)
+        notes=[dict(r) for r in db.execute("""SELECT id,title,substr(body,1,400) body,thread_id,layer,state
+            FROM active_memories WHERE (project=? OR (layer='全局' AND ?)) AND (?=0 OR layer='待办')
+            ORDER BY state='doing' DESC, updated DESC LIMIT 15""",(project,storage.options(db)['cross'],tasks))]
+        if tasks:
+            return dict(memories=notes,summaries=[])
+        groups=memory_layers.progress(db,project)
+        return dict(memories=notes,summaries=groups.pop('summaries'),progress=groups)
 
 
 def projects():
     with storage.connect() as db:
         rows=db.execute("""SELECT t.project,t.source,count(*) n FROM threads t JOIN prefs p ON p.id=t.id
             WHERE p.shared=1 GROUP BY t.project,t.source UNION ALL
-            SELECT project,'memories',count(*) FROM shared_memories GROUP BY project""")
+            SELECT project,'memories',count(*) FROM active_memories GROUP BY project""")
         grouped={}
         for path,source,n in rows:
             grouped.setdefault(path,{'project':path})[source]=n

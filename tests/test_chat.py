@@ -234,6 +234,7 @@ class Chats(unittest.TestCase):
         self.assertFalse(storage.threads(dict(q='银桦镇'))['total'])
 
     def test_web_background_splits_providers(self):
+        ai_jobs.action(dict(op='settings',values=dict(organizer='original')))
         self.send(question='WinterHarbor')
         self.finish(chat.claim(),'银桦镇')
         self.send('antigravity','SpringLake',confirm=True)
@@ -389,3 +390,16 @@ class Chats(unittest.TestCase):
         self.assertEqual(chat.progress(key)['error'],'pending')
         self.finish(t)
         self.assertFalse(chat.progress(key)['error'])
+
+    def test_busy_writer_preserves_binding_until_explicit_copy(self):
+        self.cid=chat.action(dict(op='create',tid=self.tid))['chat']
+        self.send(confirm=True)
+        for i in range(3):
+            t=chat.claim()
+            self.assertEqual((t['mode'],t['native']),('resume',CID))
+            if i==1:
+                self.finish(t)
+            else:
+                chat.report(dict(turn=t['turn'],lease=t['lease'],error=runner.BUSY))
+            self.send(confirm=True,fresh=i==2)
+        self.assertEqual(chat.claim()['mode'],'start')

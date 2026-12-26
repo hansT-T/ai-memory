@@ -11,6 +11,7 @@ import ai_store as store
 import intelligence
 import model_runner as runner
 import storage
+import memory_layers
 
 wake=threading.Event()
 FAIL='模型结果不可用，原记忆未改动'
@@ -40,6 +41,12 @@ def enqueue_due(db):
 
 
 def provider(db,t):
+    if store.settings(db)['organizer']=='antigravity':
+        return 'antigravity'
+    return original_source(db,t)
+
+
+def original_source(db,t):
     if t['source']!='web':
         return t['source']
     row=db.execute("""SELECT source FROM web_entries WHERE tid=? AND seq<=?
@@ -56,7 +63,8 @@ def prepare(db,t,end):
         raise ValueError('来源已变化、要求跳过记忆或来自内部任务')
     start=t['cursor']
     prior=t['summary']
-    if t['source']=='web':
+    unified=store.settings(db)['organizer']=='antigravity'
+    if t['source']=='web' and not unified:
         # Do not pass one provider's turns or summaries to another background worker.
         src=provider(db,t)
         boundary=db.execute("""SELECT min(seq) FROM web_entries
@@ -66,6 +74,8 @@ def prepare(db,t,end):
         summary=db.execute('SELECT summary FROM web_summaries WHERE tid=? AND source=?',
                            (t['id'],src)).fetchone()
         prior=summary[0] if summary else ''
+    if db.execute('SELECT 1 FROM retired_evidence WHERE tid=? LIMIT 1',(t['id'],)).fetchone():
+        prior=''
     history=[]
     used=0
     cursor=start
@@ -81,8 +91,8 @@ def prepare(db,t,end):
         cursor=msg['seq']+1
         history.append(dict(seq=msg['seq'],role=msg['role'],text=text))
         used+=len(text)
-    notes={} if t['source']=='web' else store.old_notes(db,t)
-    old=[dict(id='M'+str(i),title=v['title'],body=v['body']) for i,v in enumerate(notes.values())]
+    notes={} if t['source']=='web' and not unified else store.old_notes(db,t,unified)
+    old=[dict(id='M'+str(i),title=v['title'],body=v['body'],layer=v['layer'],state=v['state']) for i,v in enumerate(notes.values())]
     packet=dict(prior=prior[:1200],messages=history,old=old)
     return packet,notes,cursor
 
@@ -91,8 +101,8 @@ def usage(db):
     return db.execute("SELECT count(*) FROM ai_calls WHERE date(stamp,'unixepoch','localtime')=date('now','localtime')").fetchone()[0]
 
 
-def digest(packet,notes,cursor):
-    return storage.identity('batch',json.dumps([packet,[store.snapshot(n) for n in notes.values()],cursor],sort_keys=True))
+def digest(packet,notes,cursor,cfg):
+    return storage.identity('batch',json.dumps([cfg["organizer"],cfg["model"],packet,[store.snapshot(n) for n in notes.values()],cursor],sort_keys=True))
 
 
 def claim():
@@ -107,9 +117,8 @@ def claim():
             return
         if db.execute("SELECT 1 FROM ai_jobs WHERE status='running'").fetchone():
             return
-        rows=db.execute("""SELECT j.* FROM ai_jobs j LEFT JOIN threads t ON t.id=j.tid
-            WHERE j.status='queued' AND NOT EXISTS(SELECT 1 FROM ai_blocks b WHERE b.source=t.source)
-            ORDER BY j.manual DESC,j.stamp LIMIT 40""").fetchall()
+        rows=db.execute("""SELECT j.* FROM ai_jobs j WHERE j.status='queued'
+            ORDER BY j.manual DESC,j.stamp""").fetchall()
         for job in rows:
             tid=job['tid']
             try:
@@ -131,10 +140,11 @@ def claim():
                 db.execute("UPDATE ai_jobs SET status=?,stamp=? WHERE tid=?",
                            ('queued' if cursor<job['upto'] else 'done',now,tid))
                 continue
-            lease=uuid.uuid4().hex+digest(packet,notes,cursor)
+            lease=uuid.uuid4().hex+digest(packet,notes,cursor,cfg)
             db.execute("UPDATE ai_jobs SET status='running',stamp=?,lease=? WHERE tid=?",(now,lease,tid))
             db.execute('INSERT INTO ai_calls VALUES(?,?)',(now,src))
-            return dict(tid=tid,source=src,lease=lease,packet=packet)
+            model=cfg['model'] if cfg['organizer']=='antigravity' else ''
+            return dict(tid=tid,source=src,lease=lease,packet=packet,model=model)
 
 
 def finish(task,result=None,error=''):
@@ -152,11 +162,11 @@ def finish(task,result=None,error=''):
             if cfg['paused'] or not storage.options(db)['learn'] or (
                     not job['manual'] and (not cfg['auto'] or not t['eligible'])):
                 raise ValueError('paused')
+            packet,notes,cursor=prepare(db,t,job['upto'])
+            if not job['lease'].endswith(digest(packet,notes,cursor,cfg)):
+                raise ValueError('stale')
             if error:
                 raise runner.RunnerError(error)
-            packet,notes,cursor=prepare(db,t,job['upto'])
-            if not job['lease'].endswith(digest(packet,notes,cursor)):
-                raise ValueError('stale')
             if not isinstance(result,dict) or set(result)!=set(runner.SCHEMA['required']):
                 raise ValueError('schema')
             items=result['items']
@@ -170,7 +180,7 @@ def finish(task,result=None,error=''):
                     raise ValueError('bad item')
                 item=dict(item,target=ids[item['target']] if item['target'] else '')
                 store.propose(db,t,item,allowed,'cli',notes)
-            if t['source']=='web' and summary:
+            if t['source']=='web' and summary and cfg['organizer']=='original':
                 db.execute('INSERT OR REPLACE INTO web_summaries VALUES(?,?,?)',(tid,provider(db,t),summary))
                 summary='\n'.join(f'{src} · {text}' for src,text in db.execute(
                     'SELECT source,summary FROM web_summaries WHERE tid=? ORDER BY source',(tid,)))
@@ -194,7 +204,7 @@ def cycle():
     if not task:
         return False
     try:
-        result=runner.run(task['source'],task['packet'])
+        result=runner.run(task['source'],task['packet'],task['model'])
     except runner.RunnerError as exc:
         finish(task,error=str(exc))
     except Exception:
@@ -226,7 +236,7 @@ def dashboard():
         decisions="""SELECT a.id,a.tid,a.seq,a.kind,a.subject,a.body,a.reason,a.project,a.state,
             a.action,a.origin,a.stamp,a.target,t.title,t.source,m.body old,l.locked
             FROM proposals a JOIN threads t ON t.id=a.tid JOIN prefs p ON p.id=t.id
-            LEFT JOIN shared_memories m ON m.id=a.target LEFT JOIN learned l ON l.id=a.target
+            LEFT JOIN active_memories m ON m.id=a.target LEFT JOIN learned l ON l.id=a.target
             WHERE p.shared=1 AND t.project=a.project AND (a.target='' OR m.id IS NOT NULL) """
         pending=[dict(r) for r in db.execute(decisions+"AND a.state='pending' ORDER BY a.stamp DESC")]
         history=[dict(r) for r in db.execute(decisions+"AND a.state<>'pending' ORDER BY a.stamp DESC LIMIT 100")]
@@ -240,7 +250,9 @@ def action(a):
     op=a.get('op')
     with storage.connect() as db:
         db.execute('BEGIN IMMEDIATE')
-        if op=='settings':
+        if op=='lifecycle':
+            memory_layers.update(db,storage.string(a['id'],80),a)
+        elif op=='settings':
             store.configure(db,a['values'])
         elif op=='queue':
             ids=a.get('ids')

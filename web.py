@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 import storage
 import intelligence
 import ai_jobs
+import memory_layers
 import chat_store
 import chat_worker
 import time
@@ -135,6 +136,10 @@ class Handler(BaseHTTPRequestHandler):
                     external=os.environ.get('AI_MEMORY_EXTERNAL_WORKER')=='1'))
             if path=='/api/chat/events':
                 return self.events(args.get('turn',''))
+            if path=='/api/progress':
+                with storage.connect() as db:
+                    project=storage.string(args.get('project',''),4096)
+                    return self.reply(200,memory_layers.progress(db,project))
             if path=='/api/ai':
                 return self.reply(200,ai_jobs.dashboard())
             if path=='/api/status':
