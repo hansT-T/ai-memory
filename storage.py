@@ -10,7 +10,7 @@ import sqlite3
 import time
 import uuid
 import ai_store
-from model_runner import MARKER
+from model_runner import MARKER, CHAT_MARKER
 from runtime_paths import data_dir, history_home, project_path
 
 SOURCES = ('codex', 'antigravity')
@@ -83,10 +83,11 @@ def connect():
         db.close()
 
 def init():
+    import chat_store
     BASE.mkdir(mode=0o700, parents=True, exist_ok=True)
     with connect() as db:
         db.execute('PRAGMA journal_mode=WAL')
-        db.executescript(SCHEMA+ai_store.SCHEMA)
+        db.executescript(SCHEMA+ai_store.SCHEMA+chat_store.SCHEMA)
         ai_store.register(db)
         db.execute("INSERT OR IGNORE INTO meta VALUES('ai_start',?)",(time.time(),))
     if os.name!='nt':
@@ -132,7 +133,7 @@ def sync(home=None, providers=None):
                     text = redact(msg['text'])
                     if text:
                         data.append((sid,len(data),msg['role'],number(msg.get('ts')),text))
-                if any(row[2]=='user' and MARKER in row[4][:128] for row in data):
+                if any(row[2]=='user' and (MARKER in row[4][:128] or row[4].startswith(CHAT_MARKER)) for row in data):
                     continue
                 if not data or not any(row[2]=='user' for row in data):
                     continue
@@ -280,6 +281,11 @@ def update_thread(args):
         if updates.get('shared')==0:
             db.execute('DELETE FROM ai_live WHERE tid=?',(sid,))
             db.execute("UPDATE ai_jobs SET status='cancelled',lease=NULL WHERE tid=? AND status IN ('running','queued')",(sid,))
+            linked=' WHERE chat IN (SELECT id FROM web_chats WHERE tid=?)'
+            db.execute("UPDATE web_turns SET status='stopped',lease=NULL"+linked+
+                       " AND status IN ('running','queued')",(sid,))
+            db.execute('DELETE FROM web_sessions'+linked,(sid,))
+            db.execute('DELETE FROM web_grants'+linked,(sid,))
         if not db.execute('UPDATE prefs SET '+','.join(k+'=?' for k in updates)+' WHERE id=?', [*updates.values(),sid]).rowcount:
             raise KeyError('找不到会话')
     return {'ok':True,'id':sid}

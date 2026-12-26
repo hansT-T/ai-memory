@@ -194,3 +194,8 @@ input[type=checkbox]{accent-color:var(--green);width:15px;height:15px}
 
 .ai-link{display:flex;align-items:center;text-decoration:none;margin-top:2px}
 .ai-link .icon{color:var(--green)}
+.continue-chat{margin-left:auto;flex:none;padding:5px 10px;border-radius:7px;background:var(--green);color:#fff;font-size:13px}
+.continue-chat .icon{width:15px;height:15px;color:#fff}
+#detail-head .meta:has(.continue-chat){height:auto;flex-wrap:wrap;overflow:visible;color:var(--gray)}
+#detail-head .meta .continue-chat span{color:white}
+.code .comment{color:#727c75}.code .string{color:#8a4b24}.code .keyword{color:#70419b;font-weight:570}.code .number{color:#0a6099}

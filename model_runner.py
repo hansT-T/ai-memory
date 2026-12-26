@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 MARKER = '[ai-memory:worker:v3]'
+CHAT_MARKER = '[ai-memory:chat:v4]'
 KINDS = ('偏好','决策','背景','环境','解决方案','经验','进展','待办','约束')
 ACTIONS = ('add','merge','replace','conflict','duplicate')
 TIMEOUT = 150
@@ -102,32 +103,41 @@ def communicate(argv, payload, cwd, timeout, status=False):
     return (out+err) if status else out
 
 
-def run(source, packet):
+def logged_in(source, tmp):
     cli=executable(source)
     if not cli:
         raise RunnerError('找不到对应 CLI')
+    cmd=['login','status'] if source=='codex' else ['login','--status']
+    status=communicate(cli+cmd,b'',tmp,15,status=True).lower()
+    if source=='codex' and b'chatgpt' not in status:
+        raise RunnerError('请使用 ChatGPT 账号登录 Codex CLI')
+    if source=='antigravity' and (b'google oauth' not in status or b'api key' in status):
+        raise RunnerError('请使用 Google 账号登录 Antigravity CLI')
+    return cli
+
+
+def agy_args():
+    policy={'permissions':{'deny':[k+'(*)' for k in
+            ('read_file','write_file','command','mcp','read_url','execute_url','download_url')]}}
+    return ['--no-server','--sandbox','--disable-slash-commands','--mode','plan',
+            '--settings',json.dumps(policy,separators=(',',':')),
+            '--input-format','stream-json','--output-format','stream-json']
+
+
+def run(source, packet):
     prompt=INSTRUCTIONS+json.dumps(packet,ensure_ascii=False)
     with tempfile.TemporaryDirectory(prefix='ai-memory-') as tmp:
+        cli=logged_in(source,tmp)
         schema=Path(tmp)/'schema.json'
         schema.write_text(json.dumps(SCHEMA,ensure_ascii=False),encoding='utf-8')
         if source=='codex':
-            status=communicate(cli+['login','status'],b'',tmp,15,status=True)
-            if b'chatgpt' not in status.lower():
-                raise RunnerError('请使用 ChatGPT 账号登录 Codex CLI')
             args=['exec','--ephemeral','--skip-git-repo-check','--ignore-user-config',
                   '--no-read-memories','--no-subagents','--sandbox','read-only','--web-search','disabled',
                   '--disable','hooks','--disable','apps','--disable','shell_tool',
                   '--output-schema',str(schema),'-']
             raw=communicate(cli+args,prompt.encode(),tmp,TIMEOUT)
         else:
-            status=communicate(cli+['login','--status'],b'',tmp,15,status=True)
-            if b'google oauth' not in status.lower() or b'api key' in status.lower():
-                raise RunnerError('请使用 Google 账号登录 Antigravity CLI')
-            policy={'permissions':{'deny':[k+'(*)' for k in
-                    ('read_file','write_file','command','mcp','read_url','execute_url','download_url')]}}
-            args=['--no-server','--sandbox','--disable-slash-commands','--mode','plan',
-                  '--settings',json.dumps(policy,separators=(',',':')),
-                  '--input-format','stream-json','--output-format','stream-json','--json-schema',str(schema)]
+            args=agy_args()+['--json-schema',str(schema)]
             line=json.dumps({'event':'user','message':{'content':prompt}})+'\n'
             raw=communicate(cli+args,line.encode(),tmp,TIMEOUT)
         try:

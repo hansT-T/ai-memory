@@ -50,10 +50,15 @@ def verify():
     assert data['automatic']==1,data
     assert get('threads?q=OrionQueue')['total']==1
     assert get('threads?q=PostgreSQL')['items'][0]['project']==r'c:\dev\test'
-    for asset in ('ai','ai.js','ai.css'):
+    for asset in ('ai','ai.js','ai.css','chat','chat.js','chat.css','markdown.js'):
         with client.open(url[:-4]+asset,timeout=4) as res:
             assert res.status==200 and res.read()
     panel=get('ai')
+    cid=get('chat',dict(op='create',tid=panel['jobs'][0]['id']))['chat']
+    assert get('chat?id='+cid)['seed']['source']==panel['jobs'][0]['source']
+    assert get('chat')['items'][0]['id']==cid
+    get('chat',dict(op='delete',chat=cid))
+    assert not get('chat')['items']
     assert not panel['settings']['auto'] and panel['used']==0 and len(panel['jobs'])==2
     assert panel['external']==('--docker' in sys.argv)
     get('ai',dict(op='settings',values=dict(paused=True)))

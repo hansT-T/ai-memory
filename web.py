@@ -11,10 +11,15 @@ from urllib.parse import parse_qs, urlsplit
 import storage
 import intelligence
 import ai_jobs
+import chat_store
+import chat_worker
+import time
 
 PORT=17863
 STATIC=Path(__file__).resolve().parent/'static'
-ASSETS={'/ai':('ai.html','text/html'),'/ai.js':('ai.js','text/javascript'),'/ai.css':('ai.css','text/css'),
+ASSETS={'/chat':('chat.html','text/html'),'/chat.js':('chat.js','text/javascript'),
+        '/chat.css':('chat.css','text/css'),'/markdown.js':('markdown.js','text/javascript'),
+        '/ai':('ai.html','text/html'),'/ai.js':('ai.js','text/javascript'),'/ai.css':('ai.css','text/css'),
         '/':('index.html','text/html'),'/app.js':('app.js','text/javascript'),
         '/style.css':('style.css','text/css'),'/mark.svg':('mark.svg','image/svg+xml')}
 busy = threading.Lock()
@@ -87,6 +92,10 @@ class Handler(BaseHTTPRequestHandler):
             body=json.loads(self.rfile.read(size))
             if not isinstance(body,dict):
                 raise ValueError('请求内容错误')
+            if path=='/api/chat':
+                result=chat_store.action(body)
+                chat_worker.wake.set()
+                return self.reply(200,result)
             if path=='/api/ai':
                 return self.reply(200,ai_jobs.action(body))
             if path=='/api/thread':
@@ -103,6 +112,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200,(STATIC/name).read_bytes(),mime)
         else:
             args={k:v[-1] for k,v in parse_qs(url.query,keep_blank_values=True,max_num_fields=16).items()}
+            if path=='/api/chat':
+                if args.get('id'):
+                    return self.reply(200,chat_store.detail(args['id']))
+                return self.reply(200,dict(chat_store.overview(args.get('q','')),
+                    external=os.environ.get('AI_MEMORY_EXTERNAL_WORKER')=='1'))
+            if path=='/api/chat/events':
+                return self.events(args.get('turn',''))
             if path=='/api/ai':
                 return self.reply(200,ai_jobs.dashboard())
             if path=='/api/status':
@@ -111,12 +127,40 @@ class Handler(BaseHTTPRequestHandler):
                     d['errors'].append(failure)
                 return self.reply(200,dict(d,syncing=busy.locked()))
             if path=='/api/threads':
-                return self.reply(200,storage.threads(args))
+                return self.reply(200,storage.threads(args,mcp=args.get('shared')=='1'))
             if path=='/api/thread':
                 return self.reply(200,storage.thread(args.get('id','')))
             if path=='/api/memories':
                 return self.reply(200,storage.memories(args))
         self.reply(404,{'error':'找不到页面'})
+
+    def events(self,turn):
+        row=chat_store.progress(turn)
+        self.send_response(200)
+        self.send_header('Content-Type','text/event-stream; charset=utf-8')
+        self.send_header('Cache-Control','no-store')
+        self.send_header('Cross-Origin-Resource-Policy','same-origin')
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.end_headers()
+        before=None
+        last=0
+        while True:
+            answer=row['answer']
+            if answer!=before or row['status'] not in chat_store.ACTIVE or time.monotonic()-last>5:
+                offset=len(before.encode('utf-16-le'))//2 if before and answer.startswith(before) else 0
+                chunk=answer[len(before):] if offset else answer
+                data=dict(status=row['status'],offset=offset,text=chunk,error=row['error'],mode=row['mode'])
+                self.wfile.write(('data: '+json.dumps(data)+'\n\n').encode())
+                self.wfile.flush()
+                before=answer
+                last=time.monotonic()
+            if row['status'] not in chat_store.ACTIVE:
+                return
+            time.sleep(.14)
+            try:
+                row=chat_store.progress(turn)
+            except ValueError:
+                return
 
     def do_GET(self):
         try:
@@ -140,6 +184,7 @@ def serve(host='127.0.0.1', port=PORT):
         threading.Thread(target=periodic,daemon=True).start()
         if os.environ.get('AI_MEMORY_EXTERNAL_WORKER')!='1':
             threading.Thread(target=ai_jobs.worker,daemon=True).start()
+            threading.Thread(target=chat_worker.worker,daemon=True).start()
         srv.serve_forever()
 
 if __name__=='__main__':

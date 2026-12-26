@@ -1,4 +1,7 @@
 **
+!chat_runner.py
+!chat_store.py
+!chat_worker.py
 !ai_store.py
 !ai_jobs.py
 !model_runner.py
@@ -22,3 +25,7 @@ static/*
 !static/ai.html
 !static/ai.css
 !static/ai.js
+!static/chat.html
+!static/chat.js
+!static/chat.css
+!static/markdown.js
