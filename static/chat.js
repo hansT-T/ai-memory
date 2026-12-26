@@ -19,6 +19,95 @@ function webResult(t){
 }
 const effort=$('effort'),strength=new Map();
 const tierKey=()=>vendor.value+'/'+model.value;
+// Keep the original selects as the single source of truth across rotations.
+const phone=matchMedia('(max-width:600px), (max-height:500px) and (pointer:coarse) and (max-width:960px)');
+const sheet=$('phone-sheet');
+const slots={
+  'phone-project':['project'],'phone-actions':['fork-box','indexed','rename','remove'],
+  'phone-refresh':['refresh'],'phone-quota':['quota-open']
+};
+const homes=new Map();
+const desktopPlaceholder=promptBox.placeholder;
+const intro=$('phone-intro');
+try{intro.hidden=localStorage.getItem('ai-memory.mobile-notice')==='1';}catch{intro.hidden=false;}
+function hideIntro(){
+  if(intro.hidden)return;
+  intro.hidden=true;
+  try{localStorage.setItem('ai-memory.mobile-notice','1');}catch{}
+}
+intro.querySelector('button').onclick=hideIntro;
+function placeTools(){
+  if(sheet.open)sheet.close();
+  document.body.classList.remove('open');
+  document.body.classList.toggle('phone',phone.matches);
+  promptBox.placeholder=phone.matches?'输入消息…':desktopPlaceholder;
+  for(const [target,ids] of Object.entries(slots)){
+    for(const id of ids){
+      const el=$(id);
+      if(phone.matches){
+        const home=document.createComment(id);
+        homes.set(id,home);el.before(home);$(target).append(el);
+      }else if(homes.has(id)){
+        homes.get(id).replaceWith(el);homes.delete(id);
+      }
+    }
+  }
+  phoneSummary();resize();fitViewport();
+}
+function phoneSummary(){
+  if(!phone.matches)return;
+  $('phone-title').textContent=$('title').textContent;
+  $('phone-model').textContent=names[vendor.value]+' · '+(model.selectedOptions[0]?.text||'选择模型');
+  $('phone-effort').textContent=model.value?'· '+(effort.value||'默认'):'';
+  if(sheet.open&&!$('phone-choices').hidden)phoneChoices();
+}
+function bindChoices(target,select,cls){
+  const rows=[...select.options].map(opt=>{
+    const b=button(opt.text,()=>{
+      if(select.value===opt.value)return;
+      select.value=opt.value;
+      select.dispatchEvent(new Event('change'));
+    },cls,select===vendor?opt.value:'');
+    b.disabled=select.disabled||opt.disabled;
+    b.setAttribute('aria-pressed',String(opt.selected));
+    return b;
+  });
+  $(target).replaceChildren(...rows);
+}
+function phoneChoices(){
+  bindChoices('phone-vendors',vendor,'client-option');
+  bindChoices('phone-models',model,'model-option');
+  bindChoices('phone-levels',effort,'level-option');
+  const list=$('phone-models'),current=list.querySelector('[aria-pressed=true]');
+  if(current)list.scrollTop=current.offsetTop-(list.clientHeight-current.offsetHeight)/2;
+}
+function showSheet(options=false){
+  $('phone-heading').textContent=options?'对话选项':'模型与思考强度';
+  $('phone-choices').hidden=options;$('phone-options').hidden=!options;
+  sheet.showModal();
+  if(!options)phoneChoices();
+  sheet.scrollTop=0;
+}
+$('phone-pick').onclick=()=>showSheet();
+$('phone-more').onclick=()=>showSheet(true);
+$('phone-done').onclick=()=>sheet.close();
+sheet.onclick=e=>{
+  if(e.target===sheet&&e.clientY<sheet.getBoundingClientRect().top)sheet.close();
+};
+// iOS can resize only the visual viewport when the keyboard opens.
+function fitViewport(){
+  const viewport=window.visualViewport,studio=document.querySelector('.studio');
+  if(!phone.matches||!viewport||viewport.scale!==1||innerHeight-viewport.height<90){
+    studio.style.removeProperty('height');studio.style.removeProperty('top');return;
+  }
+  studio.style.height=viewport.height+'px';
+  studio.style.top=viewport.offsetTop+'px';
+}
+window.visualViewport?.addEventListener('resize',fitViewport);
+window.visualViewport?.addEventListener('scroll',fitViewport);
+phone.addEventListener('change',placeTools);
+placeTools();
+
 function chooseEffort(preferred){
   const levels=ui.catalog[vendor.value]?.efforts?.[model.value]||[];
   const options=levels.map(level=>new Option(level,level));
@@ -81,6 +170,7 @@ function controls(){
   const switching=(last?.source||c?.seed?.source);
   $('context').textContent=busy?'正在接收回复…':switching&&switching!==vendor.value?'将接力到 '+names[vendor.value]:
     c?.seed&&!last?($('fork').checked?'创建原生分支':'发送前确认续聊方式'):last?'自动衔接上下文':'';
+  phoneSummary();
 }
 function choose(){
   const src=vendor.value,entry=ui.catalog[src];
@@ -127,7 +217,7 @@ function welcome(){
   const card=draw('section','welcome'),img=draw('img');img.src='/mark.svg';img.alt='';
   const actions=draw('div');
   actions.append(button('从历史继续',guard(picker),'button','chats'),
-    button('选择模型',()=>{try{model.showPicker();}catch{model.focus();}},'button'));
+    button('选择模型',()=>{if(phone.matches)return showSheet();try{model.showPicker();}catch{model.focus();}},'button'));
   card.append(img,draw('h2','','从哪里开始？'),draw('p','','用 Codex 或 Antigravity 继续上次的工作。'),actions);
   return card;
 }
@@ -320,6 +410,7 @@ async function send(fresh=false){
       if(!await confirmation(result,model.selectedOptions[0].text+(args.effort?' · '+args.effort:'')))return;
       result=await ask({...args,confirm:true});
     }
+    if(phone.matches)hideIntro();
     if(ui.chat?.id!==result.chat)return;
     if(promptBox.value===args.question)promptBox.value='';
     $('fork').checked=false;
@@ -333,6 +424,7 @@ control('refresh',()=>refreshModels(true));
 control('new',async()=>{await openChat(null);promptBox.focus();});
 control('history',picker);
 control('rename',async()=>{
+  if(sheet.open)sheet.close();
   const title=draw('input');title.value=ui.chat.title;title.maxLength=120;
   if(await dialog('重命名网页对话',[title],'保存')){
     await ask({op:'rename',chat:ui.chat.id,title:title.value});
@@ -340,16 +432,17 @@ control('rename',async()=>{
   }
 });
 control('remove',async()=>{
+  if(sheet.open)sheet.close();
   if(await dialog('删除这条网页对话？',[draw('p','','删除本地网页记录及其检索索引，保留原始历史、独立分支及客户端自行保存的会话。')],'删除')){
     await ask({op:'delete',chat:ui.chat.id});await openChat(null);
   }
 });
-control('rail-toggle',()=>document.body.classList.toggle(matchMedia('(max-width:800px)').matches?'open':'narrow'));
+control('rail-toggle',()=>document.body.classList.toggle(phone.matches||matchMedia('(max-width:800px)').matches?'open':'narrow'));
 control('shade',()=>document.body.classList.remove('open'));
 let timer;
 $('query').oninput=()=>{clearTimeout(timer);timer=setTimeout(guard(sidebar),220);};
 project.onchange=()=>{project.title=project.value;controls();};
-effort.onchange=()=>{strength.set(tierKey(),effort.value);chooseEffort();};
+effort.onchange=()=>{strength.set(tierKey(),effort.value);chooseEffort();phoneSummary();};
 vendor.onchange=()=>{$('fork').checked=false;choose();};
 model.onchange=()=>{ui.selected[vendor.value]=model.value;chooseEffort();controls();};
 $('fork').onchange=controls;

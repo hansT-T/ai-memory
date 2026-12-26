@@ -41,11 +41,20 @@
     <section class="desk">
       <header class="row top">
         <button class="icon-button" id="rail-toggle" data-icon="menu" aria-label="切换侧栏"></button>
+        <button id="phone-pick" aria-haspopup="dialog" aria-controls="phone-sheet">
+          <strong id="phone-title">新对话</strong>
+          <span class="phone-summary"><span id="phone-model">选择模型</span><span id="phone-effort"></span><span id="phone-alert" role="status" hidden></span></span>
+        </button>
+        <button id="phone-more" aria-haspopup="dialog" aria-controls="phone-sheet" aria-label="对话选项">•••</button>
         <h2 id="title">新对话</h2>
         <button class="icon-button" id="rename" data-icon="edit" title="重命名" aria-label="重命名" hidden></button>
         <button class="icon-button" id="remove" data-icon="trash" title="删除网页对话" aria-label="删除网页对话" hidden></button>
         <select id="project" aria-label="关联项目"><option value="">不关联项目</option></select>
       </header>
+      <div id="phone-intro" hidden>
+        <span>原生客户端可操作项目并负责审批。新对话默认共享到记忆库。</span>
+        <button data-icon="close" aria-label="关闭首次提示"></button>
+      </div>
       <div id="flow" tabindex="0"><div id="timeline"></div></div>
       <div id="dock">
         <div id="notice" role="status" hidden></div>
@@ -71,6 +80,21 @@
       </div>
     </section>
   </main>
+  <dialog id="phone-sheet" aria-labelledby="phone-heading">
+    <div class="sheet-head"><h2 id="phone-heading"></h2><button id="phone-done" autofocus>完成</button></div>
+    <div id="phone-choices">
+      <div class="sheet-row"><div id="phone-vendors"></div><div id="phone-refresh"></div></div>
+      <div id="phone-models" aria-label="可用模型" role="group"></div>
+      <div class="sheet-label">思考强度</div>
+      <div id="phone-levels" role="group" aria-label="思考强度"></div>
+      <div id="phone-quota" class="sheet-row"><span>账号与额度</span></div>
+    </div>
+    <div id="phone-options" hidden>
+      <label class="sheet-row" id="phone-project">关联项目</label>
+      <div id="phone-actions"></div>
+      <p>原生客户端可操作项目并负责审批。新对话默认共享到记忆库。</p>
+    </div>
+  </dialog>
   <dialog id="popup" aria-labelledby="dialog-title">
     <form method="dialog">
       <h2 id="dialog-title"></h2><div id="fields"></div>

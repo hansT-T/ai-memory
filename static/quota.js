@@ -1,12 +1,6 @@
 'use strict';
 (() => {
   const open=$('quota-open'),vendor=$('vendor');
-  if(vendor){
-    const phone=matchMedia('(max-width:600px)');
-    const position=()=>phone.matches?$('effort').after(open):document.querySelector('.options').prepend(open);
-    phone.addEventListener('change',position);
-    position();
-  }
   const sources=['codex','antigravity'];
   const login={in:'已登录',out:'未登录',other:'登录方式不支持',unknown:'登录状态未知',missing:'未找到 CLI'};
   const node=(tag,cls,text)=>{
@@ -103,6 +97,13 @@
     open.title='账号与额度 · '+(current?names[current]+' · ':'')+label;
     open.setAttribute('aria-label',open.title);
     open.classList.toggle('quota-alert',current?!!selected&&warn(selected):low.length>0);
+    const alert=$('phone-alert');
+    if(alert){
+      const limited=selected&&live(selected)&&selected.windows.filter(w=>w.primary&&!expired(w)&&w.remaining<=20);
+      alert.hidden=!selected||!warn(selected);
+      alert.textContent=alert.hidden?'':selected.blocked?'受限':limited.length?percent(Math.min(...limited.map(w=>w.remaining))):'额度低';
+      alert.setAttribute('aria-label',alert.hidden?'':'额度提醒 · '+label);
+    }
     reload.disabled=!error&&sources.every(s=>data.sources[s]?.pending);
     reload.textContent=reload.disabled?'查询中…':'刷新额度';
     if(dialog.open)body.replaceChildren(...sources.map(card));
