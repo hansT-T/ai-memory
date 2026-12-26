@@ -12,7 +12,7 @@
 
 例如，在 Codex 中说「包管理器默认使用 pnpm」，同步后在 Antigravity 的同一个项目里问「包管理器怎么配置？」。匹配成功时，客户端会收到相关记忆和来源。之后说「包管理器改用 yarn」，识别为同一主题的记忆会保留旧版本并更新当前值。
 
-[快速体验](#快速体验) · [本机安装](#本机安装) · [网页对话工作台](#网页对话工作台) · [AI 记忆整理](#ai-记忆整理) · [Docker 部署](#docker-部署) · [验证](#验证) · [共享与隐私](#共享与隐私) · [升级与维护](#升级与维护)
+[快速体验](#快速体验) · [本机安装](#本机安装) · [手机访问](#手机通过-tailscale-访问) · [网页对话工作台](#网页对话工作台) · [AI 记忆整理](#ai-记忆整理) · [Docker 部署](#docker-部署) · [验证](#验证) · [共享与隐私](#共享与隐私) · [升级与维护](#升级与维护)
 
 ## 选择部署方式
 
@@ -81,6 +81,19 @@ python main.py
 4. 在两个客户端打开同一项目，尝试文首示例。在网页检查最近一次钩子请求时间和命中数。返回候选内容后，模型会决定是否采用。MCP 备用检索不计入钩子统计。
 
 参考 [Codex Hooks](https://learn.chatgpt.com/docs/hooks) 和 [Antigravity Hooks](https://antigravity.google/docs/hooks/)。不同版本的客户端可能采用不同的历史格式和钩子入口。
+
+## 手机通过 Tailscale 访问
+
+适用于原生安装或原生前台运行，默认关闭。手机和服务所在的电脑需登录同一个 Tailscale 个人账号，连接同一个 tailnet。电脑需有支持 `serve --tcp` 和 `--proxy-protocol=2` 的 Tailscale CLI。请保持电脑唤醒、Tailscale 在线，允许该账号设备访问服务端口。使用自定义数据目录时，以下命令需设置与网页相同的 `SHIYI_HOME`。
+
+1. 先按[本机安装](#本机安装)升级并启动网页。在仓库目录运行 `python tailnet.py enable`。
+2. 等待几秒，运行 `tailscale serve status --json`，在 `Foreground` 下确认有 17863 的 TCP 转发和 `ProxyProtocol: 2`。部分客户端的普通状态命令不显示前台规则。已有其他程序占用此端口时，ai-memory 会保留原来的规则。
+3. 在手机浏览器打开命令输出的地址，例如 `http://100.x.y.z:17863/chat`。访问 `/` 管理历史和记忆，访问 `/ai` 管理整理任务。可用同一设备的 MagicDNS 名称。前台使用自定义端口时请替换 17863。
+4. `python tailnet.py status` 查看本机绑定和默认地址，`python tailnet.py disable` 撤销远程入口。已打开的回复流可能持续到本轮结束。本机网页仍可使用。
+
+**只允许本机账号拥有的未打标签设备。** 手机获得完整网页权限，包括读取私密记录、修改记忆、发起聊天以及通过客户端触发项目操作。审批仍需在电脑的原生客户端处理。请只在自己控制的设备上使用，勿将服务暴露给其他用户。
+
+实现使用 [Tailscale Serve 的 TCP 转发与 PROXY v2](https://tailscale.com/docs/reference/tailscale-cli/serve)，由网页服务管理独立的前台转发。浏览器地址使用 HTTP，设备间流量通过 Tailscale 隧道传输。没有配置公网 Funnel 或开放 Wi-Fi 网卡。服务仍只在回环地址监听，专用入口按来源 IP 核对 Tailscale 设备和账号，状态缓存约 3 秒。账号或节点变更后需重新绑定。请勿自行将原本仅限本机的 HTTP 端口转发到其他网络。Docker 容器不启动该入口。
 
 ## 网页对话工作台
 
@@ -326,7 +339,7 @@ python install.py
 
 ### 停用或卸载
 
-先关闭自动检索和提炼并退出客户端。前台使用 Ctrl+C。Docker 按原 Compose 参数执行 `down`。其余平台按下表操作。
+已启用手机访问时，先执行 `python tailnet.py disable`。关闭自动检索和提炼并退出客户端。前台使用 Ctrl+C。Docker 按原 Compose 参数执行 `down`。其余平台按下表操作。
 
 - **Windows**：在当前用户的注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 中仅移除 `ai-memory` 值，结束本项目进程或注销。
 - **macOS**：执行 `launchctl bootout "gui/$(id -u)/local.shiyi.memory"`，再将 `~/Library/LaunchAgents/local.shiyi.memory.plist` 移出 LaunchAgents 目录。

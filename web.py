@@ -1,5 +1,6 @@
 """Local-only web service and incremental indexing worker."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -73,13 +74,28 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def handle(self):
+        access = getattr(self.server, 'tailnet', None)
+        try:
+            self.remote_hosts = access.hosts(self.rfile) if access else None
+            if access and not self.remote_hosts:
+                return
+            super().handle()
+        except (ConnectionError, TimeoutError):
+            return
+
     def dispatch(self):
         port=self.server.server_port
         host=self.headers.get('Host','')
-        if host not in ('127.0.0.1:'+str(port),'localhost:'+str(port)):
-            return self.reply(403,{'error':'仅支持本机访问'})
+        hosts = self.remote_hosts
+        if hosts is None:
+            hosts = ('127.0.0.1:'+str(port),'localhost:'+str(port))
+        if len(self.headers.get_all('Host', [])) != 1 or host not in hosts:
+            return self.reply(403,{'error':'访问地址未授权'})
         origin=self.headers.get('Origin')
-        if (origin and origin!='http://'+host) or self.headers.get('Sec-Fetch-Site','') not in ('','none','same-origin'):
+        if (len(self.headers.get_all('Origin', [])) > 1
+                or (origin is not None and origin!='http://'+host)
+                or self.headers.get('Sec-Fetch-Site','') not in ('','none','same-origin')):
             return self.reply(403,{'error':'来源不受信任'})
         url=urlsplit(self.path)
         path=url.path
@@ -186,7 +202,12 @@ def serve(host='127.0.0.1', port=PORT):
         if os.environ.get('AI_MEMORY_EXTERNAL_WORKER')!='1':
             threading.Thread(target=ai_jobs.worker,daemon=True).start()
             threading.Thread(target=chat_worker.worker,daemon=True).start()
-        srv.serve_forever()
+        access = contextlib.nullcontext()
+        if host == '127.0.0.1':
+            import tailnet
+            access = tailnet.monitor(Handler, srv.server_port)
+        with access:
+            srv.serve_forever()
 
 if __name__=='__main__':
     serve()
