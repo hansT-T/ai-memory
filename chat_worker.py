@@ -35,8 +35,8 @@ def cycle(exchange,interval=.08):
             raise runner.Stopped()
         return True
     try:
-        def register(native):
-            if not exchange('report',dict(key,session=native)):
+        def register(native,via=''):
+            if not exchange('report',dict(key,session=native,via=via)):
                 raise runner.Stopped()
         def notice(message):
             if not exchange('report',dict(key,notice=message)):

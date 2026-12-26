@@ -381,25 +381,31 @@ def prepare(db,t):
         mode,native=('fork' if t['mode']=='fork' else 'resume'),seed['native_id']
     elif prev and prev['notes_hash']==fingerprint and prev['cursor']<t['seq']:
         mode,native,cursor='resume',prev['native'],prev['cursor']
-    def messages():
+    def messages(since,include_seed):
         for r in db.execute("""SELECT source,question,answer FROM web_turns WHERE chat=? AND seq>?
-               AND seq<? AND status='done' ORDER BY seq DESC LIMIT 36""",(c['id'],cursor,t['seq'])):
+               AND seq<? AND status='done' ORDER BY seq DESC LIMIT 36""",(c['id'],since,t['seq'])):
             yield r['source'],r['answer']
             yield 'user',r['question']
-        if seed and mode=='start':
+        if seed and include_seed:
             for r in db.execute("""SELECT role,text FROM messages WHERE tid=? AND seq<? ORDER BY seq DESC LIMIT 72""",
                                 (c['tid'],c['seed_end'])):
                 yield (r['role'] if r['role']=='user' else seed['source']),r['text']
-    context=compact(messages())
-    if related:
-        context['related']=related
-    if mode!='resume':
-        if c['project']:
-            context['project']=re.split(r'[/\\]',c['project'])[-1][:160]
-        if seed and seed['summary'] and seed['version']==c['seed_version']:
-            context['summary']=seed['summary'][:1200]
+    def build_context(since,include_seed,with_metadata):
+        context=compact(messages(since,include_seed))
+        if related:
+            context['related']=related
+        if with_metadata:
+            if c['project']:
+                context['project']=re.split(r'[/\\]',c['project'])[-1][:160]
+            if seed and seed['summary'] and seed['version']==c['seed_version']:
+                context['summary']=seed['summary'][:1200]
+        return {k:v for k,v in context.items() if v}
     job=dict(source=t['source'],model=t['model'],mode=mode,native=native,project=c['project'],
-             context={k:v for k,v in context.items() if v},question=t['question'])
+             context=build_context(cursor,mode=='start',mode!='resume'),question=t['question'])
+    if mode=='resume' and t['source']=='codex':
+        # Only a fresh thread needs the full bounded history. A fork inherits
+        # the parent's context and receives the same delta as a normal resume.
+        job['copy_context']=build_context(0,True,True)
     level=db.execute("SELECT effort FROM web_effort WHERE turn=?",(t['id'],)).fetchone()
     job['effort']=level[0] if level else ''
     return job,fingerprint
@@ -463,6 +469,10 @@ def report(a):
         if state=='running':
             error=a.get('notice',t['error'])
         if a.get('session'):
+            if (t['mode']=='resume' and t['source']=='codex'
+                    and a.get('via') in ('auto_fork','auto_copy')):
+                db.execute('UPDATE web_turns SET mode=? WHERE id=?',(a['via'],t['id']))
+                error='' if state=='running' else error
             db.execute('DELETE FROM web_sessions WHERE chat=? AND source=?',(t['chat'],t['source']))
             exclude(db,t['source'],a['session'])
         if state=='done' and a['native']:

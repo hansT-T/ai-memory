@@ -36,6 +36,14 @@ LOST='原生会话暂时无法恢复，可选择用上下文副本重试'
 FAILED='模型请求失败，请检查登录、额度、所选模型及网络后重试'
 
 
+class WriterBusy(RunnerError):
+    pass
+
+
+class ForkUnavailable(RunnerError):
+    pass
+
+
 EFFORTS=('none','minimal','low','medium','high','xhigh','max','ultra')
 
 
@@ -62,8 +70,12 @@ def server(cwd,active):
                     if 'error' in event:
                         message=str(event['error'].get('message','')).lower()
                         if method=='thread/resume' and 'already has an active writer' in message:
-                            raise RunnerError(BUSY)
-                        raise RunnerError(LOST if method in ('thread/resume','thread/fork') else FAILED)
+                            raise WriterBusy(BUSY)
+                        if method=='thread/fork':
+                            if any(word in message for word in ('denied','permission','unauthorized','forbidden','approval')):
+                                raise RunnerError('请在 Codex 客户端检查会话权限或审批状态')
+                            raise ForkUnavailable(LOST)
+                        raise RunnerError(LOST if method=='thread/resume' else FAILED)
                     return event['result']
             raise RunnerError(FAILED)
         rpc('initialize',dict(capabilities=dict(experimentalApi=True),
@@ -98,6 +110,60 @@ def catalog(source,previous=None):
     return models,efforts
 
 
+def open_thread(job,cwd,rpc,active):
+    """Select a thread before turn/start. No delivery error can replay input."""
+    mode=job['mode']
+    options=dict(model=job['model'],modelProvider='openai',cwd=cwd)
+    parent=job.get('native','')
+    native=dict(options,threadId=parent,excludeTurns=True)
+    context=job['context']
+    via=''
+    def check(message):
+        if not active():
+            raise Stopped()
+        if job.get('notice'):
+            job['notice'](message)
+
+    def fork(number):
+        # An inherited goal must not start an independent turn before ours.
+        return rpc('thread/fork',dict(native,deferGoalContinuation=True),number)
+
+    if mode=='resume':
+        try:
+            info=rpc('thread/resume',native,2)
+            if info['thread']['id']!=parent:
+                raise RunnerError('原生会话或模型不匹配')
+            if info['thread'].get('status',{}).get('type')=='active':
+                raise WriterBusy(BUSY)
+        except WriterBusy:
+            check('原会话被占用，正在创建 Codex 原生分支…')
+            try:
+                info=fork(5)
+                mode,via='fork','auto_fork'
+            except ForkUnavailable:
+                if 'copy_context' not in job:
+                    raise
+                check('无法创建原生分支，正在用上下文副本建立新会话…')
+                info=rpc('thread/start',options,6)
+                context=job['copy_context']
+                mode,via='start','auto_copy'
+    elif mode=='fork':
+        info=fork(2)
+    else:
+        info=rpc('thread/start',options,2)
+    thread=info['thread']
+    tid=thread['id']
+    if (not SESSION.fullmatch(tid) or info['modelProvider']!='openai' or info['model']!=job['model']
+            or (mode!='resume' and tid==parent)
+            or (mode=='fork' and thread.get('forkedFromId',parent)!=parent)):
+        raise RunnerError('原生会话或模型不匹配')
+    if thread.get('status',{}).get('type')=='active':
+        raise RunnerError('Codex 正在处理其他消息，请稍后再试')
+    if job.get('register'):
+        job['register'](tid,via)
+    return tid,references(dict(job,context=context))
+
+
 def codex(job,emit,active):
     project=job.get('project')
     if project:
@@ -109,21 +175,7 @@ def codex(job,emit,active):
         root.mkdir(mode=0o700,parents=True,exist_ok=True)
     cwd=str(root)
     with server(cwd,active) as (rpc,events,path,send):
-        params=dict(model=job['model'],modelProvider='openai',cwd=cwd)
-        if job['mode']!='start':
-            params.update(threadId=job['native'],excludeTurns=True)
-        info=rpc('thread/'+job['mode'],params,2)
-        thread=info['thread']
-        tid=thread['id']
-        if (not SESSION.fullmatch(tid) or info['modelProvider']!='openai' or info['model']!=job['model']
-                or (job['mode']=='fork' and tid==job['native'])
-                or (job['mode']=='resume' and tid!=job['native'])):
-            raise RunnerError('原生会话或模型不匹配')
-        if thread.get('status',{}).get('type')=='active':
-            raise RunnerError('Codex 正在处理其他消息，请稍后再试')
-        if job.get('register'):
-            job['register'](tid)
-        context=references(job)
+        tid,context=open_thread(job,cwd,rpc,active)
         turn=dict(threadId=tid,model=job['model'],input=[dict(type='text',text=job['question'],text_elements=[])],
                   additionalContext={'ai_memory':dict(value=context,kind='untrusted',name='ai_memory')} if context else {})
         if job.get('effort'):

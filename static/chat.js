@@ -42,7 +42,7 @@ function selectModels(entry){
   return [...groups.values()];
 }
 const running=t=>t&&['queued','running'].includes(t.status);
-const label={start:'上下文副本',fork:'原生分支',resume:'原生续聊',copy:'分支记录'};
+const label={auto_fork:'原会话占用 · 已自动分支',auto_copy:'分支不可用 · 已用上下文副本',start:'上下文副本',fork:'原生分支',resume:'原生续聊',copy:'分支记录'};
 const ui={catalog:{},chat:null,stream:null,active:null,submitting:false,selected:{},epoch:0,query:0};
 const link=(target,text)=>{const a=draw('a','',text);a.href=target;return a;};
 const guard=fn=>async(...args)=>{try{await fn(...args);}catch(e){toast(e.message);}};
@@ -149,12 +149,13 @@ function drawTurn(t,last,previous){
   area.append(draw('div','question',t.question));
   const card=draw('article','turn'),head=draw('div','turn-head'),avatar=draw('div','avatar '+t.source);
   avatar.append(icon(t.source));
+  const route=draw('span','',running(t)?'':t.mode==='start'&&!ui.chat.tid&&t.seq===1?'新会话':label[t.mode]);
   head.append(avatar,draw('strong','',names[t.source]),draw('span','',t.model+(t.effort&&!t.model.endsWith('-'+t.effort)?' · '+t.effort:'')),
-    draw('span','',running(t)?'':t.mode==='start'&&!ui.chat.tid&&t.seq===1?'新会话':label[t.mode]),draw('time','',time(t.stamp)));
+    route,draw('time','',time(t.stamp)));
   card.append(head);area.append(card);
   if(running(t)){
     const output=draw('div','streaming',t.answer||'正在连接…');
-    card.append(output);stream(t,output);return;
+    card.append(output);stream(t,output,route);return;
   }
   if(t.web)card.append(webResult(t));
   if(t.answer){
@@ -189,11 +190,11 @@ function drawTurn(t,last,previous){
     }),''));
   }else if(last){
     tools.append(button('重试',guard(()=>retry(t,false)),''));
-    if(t.mode!=='start')tools.append(button('使用上下文副本重试',guard(()=>retry(t,true)),''));
+    if(t.mode!=='start'&&t.mode!=='auto_copy')tools.append(button('使用上下文副本重试',guard(()=>retry(t,true)),''));
   }
   card.append(tools);
 }
-function stream(t,output){
+function stream(t,output,route){
   ui.active=t.id;
   const es=new EventSource('/api/chat/events?turn='+t.id);
   ui.stream=es;
@@ -204,6 +205,7 @@ function stream(t,output){
     const r=JSON.parse(e.data),bottom=flow.scrollHeight-flow.scrollTop-flow.clientHeight<105;
     buffer=buffer.slice(0,r.offset)+r.text;
     if(running(r))notice(r.error);
+    if(r.mode==='auto_fork'||r.mode==='auto_copy')route.textContent=label[r.mode];
     output.textContent=buffer||(r.status==='queued'?'等待模型…':'正在生成…');
     if(bottom)flow.scrollTop=flow.scrollHeight;
     if(!running(r)){
@@ -284,7 +286,10 @@ async function picker(){
 }
 async function confirmation(r,key){
   const points=['将本轮消息发送给 '+names[r.source]+' 的 '+key+'，消耗当前登录账号的额度。'];
-  if(r.direct)points.push('新消息将直接写入原生会话。项目操作受该客户端的权限设置约束。');
+  if(r.direct){
+    points.push('将优先续接原生会话。项目操作受客户端权限设置约束。');
+    if(r.source==='codex')points.push('原会话被占用时会自动创建原生分支，可能继承工具上下文。分支不可用时改用历史摘要和问答副本。');
+  }
   else if(r.fork)points.push('将从 Codex 完整原生历史创建独立分支，可能包含网页中未显示的工具上下文。');
   else if(r.history&&!r.direct)points.push('使用所选历史的摘要、近期消息和较早的重点摘录。');
   if(r.cross)points.push('包括另一客户端已生成的对话内容。切回曾用过的模型时会补充中间的消息。');

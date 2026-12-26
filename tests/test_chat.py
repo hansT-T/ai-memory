@@ -65,6 +65,8 @@ class Chats(unittest.TestCase):
         t=chat.claim()
         self.assertEqual((t['mode'],t['native'],t['model']),('resume',CID,'two'))
         self.assertEqual(t['context']['recent'],[['user','第二个要求'],['antigravity','第二轮']])
+        self.assertEqual(t['copy_context']['recent'],[['user','第一个要求'],['codex','第一轮'],
+                                                       ['user','第二个要求'],['antigravity','第二轮']])
         self.finish(t)
         self.send()
         self.assertEqual(chat.claim()['context'],{})
@@ -403,3 +405,23 @@ class Chats(unittest.TestCase):
                 chat.report(dict(turn=t['turn'],lease=t['lease'],error=runner.BUSY))
             self.send(confirm=True,fresh=i==2)
         self.assertEqual(chat.claim()['mode'],'start')
+
+    def test_auto_copy_keeps_web_chat_and_new_binding(self):
+        self.cid=chat.action(dict(op='create',tid=self.tid))['chat']
+        key=self.send(confirm=True)['turn']
+        job=chat.claim()
+        self.assertNotIn('白桦',str(job['context']))
+        self.assertIn('白桦',str(job['copy_context']))
+        args=dict(turn=key,lease=job['lease'])
+        self.assertTrue(chat.report(dict(args,notice='pending')))
+        self.assertTrue(chat.report(dict(args,session=AID,via='auto_copy')))
+        self.assertEqual(chat.progress(key)['error'],'')
+        self.assertEqual(chat.progress(key)['mode'],'auto_copy')
+        self.assertTrue(chat.report(dict(args,answer='完成',native=AID)))
+        self.assertEqual(chat.detail(self.cid)['turns'][0]['mode'],'auto_copy')
+        with storage.connect() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM web_entries').fetchone()[0],1)
+        self.send()
+        next_job=chat.claim()
+        self.assertEqual((next_job['mode'],next_job['native']),('resume',AID))
+        self.assertNotIn('白桦',str(next_job['context']))
