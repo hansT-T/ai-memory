@@ -111,15 +111,17 @@ class Chats(unittest.TestCase):
         for text,project,share in [('可用资料','/project',True),('私人资料','/project',False),
                                     ('另一个项目','/other',True),('password=synthetic','/project',True)]:
             storage.edit_memory(dict(project=project,body=text,shared=share))
-        self.assertTrue(self.send(notes=True)['notes'])
-        self.send(notes=True,confirm=True)
+        question='可用资料有哪些？'
+        self.assertIn('turn',self.send(question=question))
         job=chat.claim()
-        self.assertEqual(job['context']['project_memory'],[['可用资料','可用资料']])
+        self.assertEqual([r['memory'] for r in job['context']['related']],['可用资料'])
+        self.assertNotIn('project_memory',job['context'])
         self.finish(job)
-        self.send(notes=False)
+        storage.configure({'recall':False})
+        self.send(question=question)
         job=chat.claim()
         self.assertEqual(job['mode'],'start')
-        self.assertNotIn('可用资料',str(job))
+        self.assertNotIn('related',job['context'])
 
     def test_new_branch_retains_only_requested_prefix(self):
         self.send(question='before')
@@ -203,14 +205,14 @@ class Chats(unittest.TestCase):
 
     def test_web_lookup_consent_and_status(self):
         question='查看 https://github.com/example/test 的默认分支'
-        consent=self.send(question=question,query='Example docs')
+        consent=self.send(question=question)
         self.assertEqual(consent['urls'],['https://api.github.com/repos/example/test'])
-        self.assertEqual(consent['query'],'Example docs')
+        self.assertNotIn('query',consent)
         self.assertIsNone(chat.claim())
-        self.send(question=question,query='Example docs',confirm=True)
+        self.send(question=question,confirm=True)
         job=chat.claim()
         self.assertEqual(job['question'],question)
-        self.assertEqual(job['query'],'Example docs')
+        self.assertNotIn('query',job)
         web=dict(searched=False,pages=[dict(url=consent['urls'][0],ok=True)])
         chat.report(dict(turn=job['turn'],lease=job['lease'],answer='main',native=CID,web=web))
         conversation=chat.detail(self.cid)
@@ -227,7 +229,7 @@ class Chats(unittest.TestCase):
         self.assertEqual(hit['items'][0]['id'],tid)
         self.cid=chat.action(dict(op='create'))['chat']
         for expected in (True,False):
-            self.send('antigravity','WinterHarbor 地名是什么？',notes=True,confirm=True)
+            self.assertIn('turn',self.send('antigravity','WinterHarbor 地名是什么？'))
             task=chat.claim()
             self.assertEqual('银桦镇' in str(task['context'].get('related',[])),expected)
             self.finish(task,'ok')
@@ -284,6 +286,39 @@ class Chats(unittest.TestCase):
         self.assertEqual(storage.threads(dict(source='web'),True)['total'],0)
         self.assertEqual(len(storage.thread(chat.detail(self.cid)['indexed'])['messages']),2)
         self.assertFalse(intelligence.recall('PrivateTopic','','codex'))
+
+    def test_private_stays_private_on_continue_and_branch(self):
+        self.send(share=False)
+        self.finish(chat.claim())
+        self.send(question='续聊')
+        self.finish(chat.claim())
+        self.assertFalse(chat.detail(self.cid)['shared'])
+        self.cid=chat.action(dict(op='create',parent=self.cid,end=1))['chat']
+        self.send(question='分支')
+        self.finish(chat.claim())
+        self.assertFalse(chat.detail(self.cid)['shared'])
+        self.assertFalse(storage.threads(dict(source='web'),True)['total'])
+
+    def test_preserve_turn_whitespace(self):
+        question='\n    print("OK")  \n'
+        answer='    OK\n'
+        self.send(question=question)
+        job=chat.claim()
+        self.assertEqual(job['question'],question)
+        self.finish(job,answer)
+        chat_info=chat.detail(self.cid)
+        self.assertEqual(chat_info['turns'][0]['answer'],answer)
+        self.assertEqual(chat_info['title'],'print("OK")')
+
+    def test_plain_chat_composer(self):
+        folder=Path(__file__).resolve().parents[1]/'static'
+        html=(folder/'chat.html').read_text(encoding='utf8')
+        js=(folder/'chat.js').read_text(encoding='utf8')
+        for key in ('online','terms','share','notes'):
+            self.assertNotIn('id="'+key+'"',html)
+            self.assertNotIn("$('"+key+"')",js)
+        self.assertNotIn('args.query',js)
+        self.assertNotIn('联网搜索',js)
 
     def test_pending_decision_and_long_term(self):
         self.send(question='数据库默认使用 SQLite。')

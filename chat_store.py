@@ -136,6 +136,10 @@ def create(db,a):
     db.execute('INSERT INTO web_chats VALUES (?,?,?,?,?,?,?,?)',
                (cid,title,project,tid,count,version,parent,time.time()))
     if parent:
+        # A branch copies real questions. Inherit a private parent's opt-out.
+        db.execute('''INSERT INTO prefs(id,shared)
+                      SELECT ?,0 FROM prefs WHERE id=? AND shared=0''',
+                   (storage.identity('web',cid),storage.identity('web',parent)))
         turns=db.execute("""SELECT * FROM web_turns WHERE chat=? AND seq<=? AND status='done'
                             ORDER BY seq""",(parent,end)).fetchall()
         for seq,t in enumerate(turns,1):
@@ -220,28 +224,16 @@ def refresh_models(db,force):
             (source,time.time(),force,time.time()-1800))
 
 
-def project_notes(db,c):
-    if not c['project']:
-        return []
-    import intelligence
-    notes=[]
-    for row in db.execute("""SELECT title,body FROM shared_memories WHERE project=?
-                             ORDER BY updated DESC LIMIT 24""",(c['project'],)):
-        if intelligence.safe(row['title']+row['body']):
-            notes.append([row['title'][:100],row['body'][:400]])
-            if len(notes)==8:
-                break
-    return notes
-
-
 def submit(db,a):
     cid=storage.string(a['chat'],64)
     c=get(db,cid)
     seed=origin(db,c['tid'])
     source=storage.string(a['source'],20)
     model=storage.string(a['model'],120)
-    question=storage.redact(storage.string(a['question'],24000))
-    if not question or not runner.MODEL.fullmatch(model) or source not in storage.SOURCES:
+    if not storage.string(a['question'],24000):
+        raise ValueError('消息不能为空')
+    question=storage.redact(a['question'],strip=False)
+    if not runner.MODEL.fullmatch(model) or source not in storage.SOURCES:
         raise ValueError('请检查模型和消息内容')
     catalog=db.execute("SELECT models FROM web_models WHERE source=?",(source,)).fetchone()
     if not catalog or model not in json.loads(catalog[0]):
@@ -263,9 +255,11 @@ def submit(db,a):
         raise ValueError('来源项目已变更，请从历史重新创建分支')
     if a.get('workspace'):
         raise ValueError('网页仅支持聊天，请刷新页面')
-    query=public_web.search_query(a.get('query',''))
+    if a.get('query'):
+        raise ValueError('搜索已由客户端按需发起，请刷新页面')
     urls=public_web.links(question)
-    use_notes=bool(storage.flag(a.get('notes',False)) and storage.options(db)['recall'])
+    # Older tabs may opt out, but cannot override the global preference.
+    use_notes=bool(storage.flag(a.get('notes',True)) and storage.options(db)['recall'])
     fork=storage.flag(a.get('fork',False))
     if fork and (source!='codex' or not seed or seed['source']!='codex'
             or seed['version']!=c['seed_version'] or not runner.SESSION.fullmatch(seed['native_id'])
@@ -278,11 +272,9 @@ def submit(db,a):
         scopes.append('history')
     if cross:
         scopes.append('cross')
-    if use_notes:
-        scopes.append('related-v1')
     granted={s[0] for s in db.execute('SELECT scope FROM web_grants WHERE chat=? AND source=?',(cid,source))}
-    if (fork or urls or query or set(scopes)-granted) and a.get('confirm') is not True:
-        return dict(confirm=True,source=source,cross=cross,history=bool(seed),notes=use_notes,fork=bool(fork),urls=urls,query=query)
+    if (fork or urls or set(scopes)-granted) and a.get('confirm') is not True:
+        return dict(confirm=True,source=source,cross=cross,history=bool(seed),fork=bool(fork),urls=urls)
     db.executemany('INSERT OR IGNORE INTO web_grants VALUES(?,?,?)',[(cid,source,s) for s in scopes])
     if a.get('fresh') is True or ('effort' in a and not effort and source=='codex' and
             db.execute("SELECT 1 FROM web_effort e JOIN web_turns t ON t.id=e.turn WHERE chat=? AND source=?",(cid,source)).fetchone()):
@@ -291,14 +283,13 @@ def submit(db,a):
     now=time.time()
     db.execute("""INSERT INTO web_turns VALUES (?,?,?,?,?,?,'','queued','',?,?,?,NULL,?)""",
                (token,cid,seq+1,source,model,question,now,'fork' if fork else 'start',int(use_notes),now))
-    if query or urls:
-        db.execute("INSERT INTO web_lookup(turn,query) VALUES(?,?)",(token,query))
+    if urls:
+        db.execute("INSERT INTO web_lookup(turn,query) VALUES(?,'')",(token,))
     if effort:
         db.execute("INSERT INTO web_effort VALUES(?,?)",(token,effort))
-    if 'share' in a and not db.execute("SELECT 1 FROM threads WHERE source='web' AND native_id=?",(cid,)).fetchone():
-        db.execute("INSERT INTO prefs(id,shared) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET shared=excluded.shared",
-                   (storage.identity('web',cid),storage.flag(a['share'])))
-    title=question.splitlines()[0][:80] if not seq and c['title']=='新对话' else c['title']
+    if 'share' in a and not storage.flag(a['share']):
+        db.execute("INSERT OR IGNORE INTO prefs(id,shared) VALUES(?,0)",(storage.identity('web',cid),))
+    title=question.strip().splitlines()[0][:80] if not seq and c['title']=='新对话' else c['title']
     db.execute('UPDATE web_chats SET title=?,updated=? WHERE id=?',(title,now,cid))
     return dict(turn=token,chat=cid)
 
@@ -363,11 +354,10 @@ def prepare(db,t):
     if seed and seed['project']!=c['project']:
         raise ValueError('来源项目已变更')
     import intelligence
-    notes,related=[],[]
+    related=[]
     if t['notes'] and storage.options(db)['recall'] and intelligence.safe(t['question']):
-        notes=project_notes(db,c)
         related=intelligence.recall(t['question'],c['project'],'web',c['id'],connection=db,exclude=c['tid'])
-    fingerprint=storage.identity('separate-context-v2',json.dumps([notes,related,seed['version'] if seed else '']))
+    fingerprint=storage.identity('client-chat-v3',json.dumps([related,seed['version'] if seed else '']))
     prev=db.execute('SELECT * FROM web_sessions WHERE chat=? AND source=?',(c['id'],t['source'])).fetchone()
     # On resume some CLI versions retain their original instructions. A handoff
     # or new page needs a fresh native context, never a synthetic user message.
@@ -392,8 +382,6 @@ def prepare(db,t):
     if mode!='resume':
         if related:
             context['related']=related
-        if notes:
-            context['project_memory']=notes
         if c['project']:
             context['project']=re.split(r'[/\\]',c['project'])[-1][:160]
         if seed and seed['summary'] and seed['version']==c['seed_version']:
@@ -402,7 +390,6 @@ def prepare(db,t):
              context={k:v for k,v in context.items() if v},question=t['question'])
     level=db.execute("SELECT effort FROM web_effort WHERE turn=?",(t['id'],)).fetchone()
     job['effort']=level[0] if level else ''
-    job['query']=lookup[0] if lookup else ''
     return job,fingerprint
 
 
@@ -456,7 +443,7 @@ def report(a):
                    WHERE id=? AND project=? AND shared=1""",(c['tid'],c['project'])).fetchone():
             error='原始对话已关闭共享或不可用'
         state='failed' if error else 'done' if 'native' in a else 'running'
-        answer=storage.redact(a['answer']) if 'answer' in a and not error else t['answer']
+        answer=storage.redact(a['answer'],strip=False) if 'answer' in a and not error else t['answer']
         if a.get('session'):
             exclude(db,t['source'],a['session'])
         if state=='done' and a['native']:

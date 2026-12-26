@@ -1,5 +1,4 @@
 """Small, unauthenticated reader for explicit public links in the latest question."""
-import base64
 import http.client
 from html.parser import HTMLParser
 import ipaddress
@@ -52,6 +51,8 @@ def public(ip):
 
 def links(question):
     # Never follow links found in retrieved memory, generated answers or page content.
+    if OFFLINE.search(question):
+        return []
     found=[]
     for m in LINK.finditer(question):
         url=m[0].rstrip('.,;:!?)]}').split('#',1)[0]
@@ -73,23 +74,19 @@ class Text(HTMLParser):
     SKIP={'script','style','svg','noscript','template','iframe'}
     def __init__(self,search=False):
         self.search=search
-        self.heading=False
         super().__init__()
         self.ignore=None
         self.parts=[]
 
     def handle_starttag(self,tag,attrs):
         if self.search and not self.ignore:
-            if tag=='h2':
-                self.heading=True
-            elif self.heading and tag=='a':
-                href=dict(attrs).get('href') or ''
+            fields=dict(attrs)
+            if tag=='a' and 'result-link' in (fields.get('class') or '').split():
+                href=fields.get('href') or ''
                 try:
                     p=urlsplit(href)
-                    if p.path=='/ck/a':
-                        value=parse_qs(p.query).get('u',[''])[0]
-                        if value.startswith('a1'):
-                            href=base64.urlsafe_b64decode(value[2:]+'===').decode()
+                    if p.hostname=='duckduckgo.com' and p.path=='/l/':
+                        href=parse_qs(p.query).get('uddg',[''])[0]
                     parse(href)
                     self.parts.append('来源 '+href[:500])
                 except (ValueError,UnicodeError):
@@ -98,8 +95,6 @@ class Text(HTMLParser):
             self.ignore=tag
 
     def handle_endtag(self,tag):
-        if tag=='h2':
-            self.heading=False
         if tag==self.ignore:
             self.ignore=None
 
@@ -132,7 +127,7 @@ def addresses_for(host,port):
 
 
 def search_url(query):
-    return 'https://www.bing.com/search?q='+quote_plus(query)
+    return 'https://lite.duckduckgo.com/lite/?q='+quote_plus(query)
 
 
 def search_query(value):
@@ -141,6 +136,33 @@ def search_query(value):
             r'(?i)://|[/\\](users|home|private|etc)[/\\]|[a-z]:\\|@|已隐藏|私钥|密码|密钥|验证码|\d{11,}|\b[\w-]{36,}\b',q)):
         raise ValueError('请只填写简短的公开搜索词，不要包含网址、凭据或私人信息')
     return q
+
+
+QUALIFIERS=set('latest release stable version official download today weather news date 最新 版本 官网 官方 下载 稳定版 今天 天气 新闻'.split())
+SENSITIVE=re.compile(r'(?i)已隐藏|口令|私钥|密码|密钥|验证码|身份证|银行卡|\b(?:password|token|secret|bearer|api[_ -]?key)\b|[\w.+-]+@[\w.-]+|\d{11,}|[/\\](?:users|home|private|etc)[/\\]|[a-z]:\\')
+OFFLINE=re.compile(r'(?:不要|不用|禁止|别|无需|不必|不许|勿).{0,5}(?:联网|上网|搜[索一下]|查网)|(?:do not|don.t|no|without) (?:use )?(?:the )?(?:web|internet|search|browse)',re.I)
+
+
+def keywords(value,question):
+    """No free-form model text or retrieved context in host-side searches."""
+    query=search_query(value)
+    text=LINK.sub(' ',question).casefold()
+    words=query.casefold().split()
+    if (not words or len(words)>12 or OFFLINE.search(question) or SENSITIVE.search(question)
+            or not re.fullmatch(r'[\w .+#-]+',query)
+            or not any(w in text and len(w)>1 for w in words)
+            or any(w not in text and w not in QUALIFIERS for w in words)):
+        raise ValueError('请使用本轮问题中的公开关键词')
+    return query
+
+
+def relevant(query,body):
+    # Exclude the search form itself. Require a topic match in the results.
+    terms=re.findall(r'[a-z0-9][a-z0-9_.+-]*|[一-鿿]+',query.casefold())
+    topics=[t for t in terms if t not in QUALIFIERS and len(t)>1] or terms
+    text=body.casefold()
+    return any(t in text or (re.fullmatch('[一-鿿]{3,}',t) and
+               any(t[i:i+2] in text for i in range(len(t)-1))) for t in topics)
 
 
 def request(url):
@@ -184,7 +206,7 @@ def request(url):
             charset=response.headers.get_content_charset() or 'utf-8'
             body=raw.decode(charset if charset in ('utf-8','gbk','gb18030','big5','windows-1252','iso-8859-1') else 'utf-8','replace')
             if kind in ('text/html','application/xhtml+xml'):
-                search=host=='www.bing.com' and p.path=='/search'
+                search=host=='lite.duckduckgo.com' and p.path=='/lite/'
                 parser=Text(search)
                 parser.feed(body)
                 body=' '.join(parser.parts)
@@ -192,6 +214,9 @@ def request(url):
                     if '来源 https://' not in body and '来源 http://' not in body:
                         raise ValueError('未取得可核验的搜索结果')
                     body=body[body.find('来源 http'):]
+                    query=parse_qs(p.query).get('q',[''])[0]
+                    if not relevant(query,body):
+                        raise ValueError('搜索结果可能与问题无关')
             elif host=='api.github.com' and p.path.startswith('/repos/'):
                 data=json.loads(body)
                 if isinstance(data,dict) and data.get('default_branch'):

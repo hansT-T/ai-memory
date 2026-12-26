@@ -2,13 +2,6 @@
 const state={q:''};
 const promptBox=$('prompt'),vendor=$('vendor'),model=$('model'),project=$('project'),flow=$('flow');
 const ask=a=>api('chat',a);
-const online=$('online'),terms=$('terms');
-function lookup(value=''){
-  online.checked=!!value;
-  terms.hidden=!value;
-  terms.value=value;
-}
-online.onchange=()=>{terms.hidden=!online.checked;if(online.checked)terms.focus();};
 function webResult(t){
   const row=draw('div','web-result');
   if(t.web.searched)row.append(draw('span','','模型已发起搜索'));
@@ -16,14 +9,15 @@ function webResult(t){
     try{
       const u=new URL(page.url);
       if(!['http:','https:'].includes(u.protocol)||u.username||u.password)continue;
-      const label=(page.ok?'已读取 · ':'读取失败 · ')+(t.query&&u.hostname==='www.bing.com'?'Bing 搜索':u.hostname);
+      const engine=u.hostname==='lite.duckduckgo.com'?'DuckDuckGo':u.hostname==='www.bing.com'?'Bing':'';
+      const label=(page.ok?'已读取 · ':'读取失败 · ')+(engine?engine+' 搜索':u.hostname);
       const a=link(u.href,label);
       a.title=u.href;a.target='_blank';a.rel='noopener noreferrer';row.append(a);
     }catch{}
   }
   return row;
 }
-const effort=$('effort'),share=$('share'),strength=new Map();
+const effort=$('effort'),strength=new Map();
 const tierKey=()=>vendor.value+'/'+model.value;
 function chooseEffort(preferred){
   const levels=ui.catalog[vendor.value]?.efforts?.[model.value]||[];
@@ -78,12 +72,10 @@ function controls(){
   $('remove').disabled=!!busy;
   project.disabled=!!c||ui.submitting;
   effort.disabled=!!locked||effort.options.length<2;
-  share.disabled=online.disabled=terms.disabled=!!locked;
   $('indexed').hidden=!c?.indexed;
   if(c?.indexed)$('indexed').href='/?thread='+encodeURIComponent(c.indexed);
-  $('notes-box').hidden=!ui.recall;
   $('fork-box').hidden=!c?.seed?.canFork||vendor.value!=='codex'||busy;
-  $('notes').disabled=$('fork').disabled=!!locked;
+  $('fork').disabled=!!locked;
   const last=c?.turns.filter(t=>t.status==='done').at(-1);
   const switching=(last?.source||c?.seed?.source);
   $('context').textContent=busy?'正在接收回复…':switching&&switching!==vendor.value?'将接力到 '+names[vendor.value]:
@@ -183,7 +175,6 @@ function drawTurn(t,last,previous){
   const tools=draw('div','toolrow');
   if(t.answer)tools.append(button('复制',()=>copyText(t.answer),'','copy'));
   if(t.status==='done'){
-    tools.append(button('存为记忆',guard(()=>saveNote(t)),''));
     tools.append(button('从这里分支',guard(()=>branch(t.seq)),''));
     if(last)tools.append(button('重新生成',guard(async()=>{
       if(!model.value||ui.submitting)return;
@@ -191,7 +182,7 @@ function drawTurn(t,last,previous){
         const src=vendor.value,key=model.value,level=effort.value;
         await branch(t.seq-1);
         vendor.value=src;ui.selected[src]=key;choose();chooseEffort(level);
-        lookup(t.query);promptBox.value=t.question;resize();await send();
+        promptBox.value=t.question;resize();await send();
       }
     }),''));
   }else if(last){
@@ -210,7 +201,7 @@ function stream(t,output){
     errors=0;
     const r=JSON.parse(e.data),bottom=flow.scrollHeight-flow.scrollTop-flow.clientHeight<105;
     buffer=buffer.slice(0,r.offset)+r.text;
-    output.textContent=buffer||(t.query?'正在联网检索并生成回复…':r.status==='queued'?'等待模型…':'正在生成…');
+    output.textContent=buffer||(r.status==='queued'?'等待模型…':'正在生成…');
     if(bottom)flow.scrollTop=flow.scrollHeight;
     if(!running(r)){
       es.close();ui.stream=null;ui.active=null;
@@ -252,11 +243,8 @@ async function openChat(id,keep=false){
       ui.selected[last.source]=last.model;
       if(last.effort||last.source==='codex')strength.set(last.source+'/'+last.model,last.effort);
     }
-    lookup();
-    share.checked=c?.shared??true;
-    $('notes').checked=ui.recall&&(!last||!!last.notes);
     $('fork').checked=false;promptBox.value='';
-  }else if(c?.indexed)share.checked=c.shared;
+  }
   render(c);
   window.history.replaceState(null,'',c?'/chat?id='+c.id:'/chat');
   flow.scrollTop=keep&&!bottom?scroll:flow.scrollHeight;
@@ -266,16 +254,6 @@ async function branch(end){
   const result=await ask({op:'create',parent:ui.chat.id,end});
   await openChat(result.chat);
   promptBox.focus();
-}
-async function saveNote(t){
-  const c=ui.chat,title=draw('input'),body=draw('textarea'),label=draw('label'),share=draw('input');
-  title.maxLength=220;title.value=t.question.split('\n')[0].slice(0,90);
-  body.maxLength=80000;body.value=t.answer.slice(0,80000);
-  share.type='checkbox';label.append(share,' 允许两个客户端通过 MCP 检索这条记忆');
-  if(await dialog('存为长期记忆',[title,body,label],'保存')){
-    await api('memory',{title:title.value,body:body.value,project:c.project,thread_id:c.indexed||c.tid||null,shared:share.checked});
-    toast('已保存到记忆库');
-  }
 }
 async function fromHistory(tid){
   const result=await ask({op:'create',tid});
@@ -303,41 +281,23 @@ async function picker(){
 }
 async function confirmation(r,key){
   const points=['将本轮消息发送给 '+names[r.source]+' 的 '+key+'，消耗当前登录账号的额度。'];
-  if(r.query)points.push('将以下公开关键词发给 Bing 搜索，不附带记忆或聊天历史。');
   for(const url of r.urls||[])points.push('读取公开链接（可能重定向） '+url);
   if(r.fork)points.push('将从 Codex 完整原生历史创建独立分支，可能包含网页中未显示的工具上下文。');
   else if(r.history)points.push('使用所选历史的摘要、近期消息和较早的重点摘录。');
   if(r.cross)points.push('包括另一客户端已生成的对话内容。切回曾用过的模型时会补充中间的消息。');
-  if(r.notes)points.push('按共享范围检索最多 3 条相关历史或记忆，可能来自其他对话和客户端。关联项目时还可附带最多 8 条项目记忆。');
-  if(share.checked)points.push('已完成的真实问答将共享给记忆库和 MCP，并遵循后台整理设置。');
-  points.push('同一对话的历史和记忆授权会保留。公开链接和 Bing 搜索逐次确认。已发送内容无法撤回。');
-  const content=points.map(text=>draw('p','',text));
-  const input=draw('input');
-  if(r.query){
-    input.value=r.query;input.maxLength=160;input.setAttribute('aria-label','核对公开搜索词');
-    content.splice(2,0,input,draw('p','stamp','清空搜索词可跳过本轮 Bing 搜索。不要发送个人信息或凭据。'));
-  }
-  if(!await dialog('确认发送范围',content,'确认并发送'))return false;
-  r.query=input.value.trim();
-  return true;
+  points.push('已发送内容无法撤回。');
+  return dialog('确认发送范围',points.map(text=>draw('p','',text)),'确认并发送');
 }
 async function retry(t,fresh){
-  lookup(t.query);
   promptBox.value=t.question;resize();
   $('fork').checked=t.mode==='fork'&&!fresh;
   await send(fresh);
 }
 async function send(fresh=false){
   if(ui.submitting||ui.active||!promptBox.value.trim()||!model.value||ui.chat?.blocked)return;
-  const args={op:'send',source:vendor.value,model:model.value,question:promptBox.value.trim(),
-    effort:effort.value,share:share.checked,notes:ui.recall&&$('notes').checked,fork:!$('fork-box').hidden&&$('fork').checked,
+  const args={op:'send',source:vendor.value,model:model.value,question:promptBox.value,
+    effort:effort.value,fork:!$('fork-box').hidden&&$('fork').checked,
     fresh,after:ui.chat?.turns.length||0};
-  const explicit=/^(?:请|帮我|请帮我)?(?:联网搜索|上网查一下|联网查询|搜索一下|搜一下|web search)\s*[:：]?\s*/i;
-  const hasUrl=/https?:\/\//i.test(args.question);
-  if((online.checked&&terms.value.trim())||(!hasUrl&&(online.checked||explicit.test(args.question)))){
-    args.query=terms.value.trim()&&online.checked?terms.value.trim():args.question.replace(explicit,'').slice(0,160);
-    if(!args.query)return toast('请填写公开搜索词');
-  }
   ui.submitting=true;controls();
   try{
     if(!ui.chat){
@@ -348,10 +308,10 @@ async function send(fresh=false){
     let result=await ask(args);
     if(result.confirm){
       if(!await confirmation(result,model.selectedOptions[0].text+(args.effort?' · '+args.effort:'')))return;
-      result=await ask({...args,query:result.query,confirm:true});
+      result=await ask({...args,confirm:true});
     }
     if(ui.chat?.id!==result.chat)return;
-    if(promptBox.value.trim()===args.question){promptBox.value='';lookup();}
+    if(promptBox.value===args.question)promptBox.value='';
     $('fork').checked=false;
     await openChat(result.chat,true);
     flow.scrollTop=flow.scrollHeight;
@@ -380,20 +340,6 @@ let timer;
 $('query').oninput=()=>{clearTimeout(timer);timer=setTimeout(guard(sidebar),220);};
 project.onchange=()=>{project.title=project.value;controls();};
 effort.onchange=()=>{strength.set(tierKey(),effort.value);chooseEffort();};
-share.onchange=guard(async()=>{
-  const c=ui.chat;
-  if(!c?.indexed)return;
-  const enabled=share.checked;
-  share.disabled=true;
-  try{
-    if(enabled&&!await dialog('共享这条网页对话？',[draw('p','','已完成的问答将对两个客户端、记忆检索和已开启的后台整理可见。')],'共享'))return;
-    await api('thread',{id:c.indexed,shared:enabled});
-    c.shared=enabled;
-    toast(enabled?'已共享本对话':'已停止共享本对话');
-  }finally{
-    if(c===ui.chat){share.checked=c.shared;controls();}
-  }
-});
 vendor.onchange=()=>{$('fork').checked=false;choose();};
 model.onchange=()=>{ui.selected[vendor.value]=model.value;chooseEffort();controls();};
 $('fork').onchange=controls;
@@ -404,12 +350,10 @@ promptBox.onkeydown=guard(async e=>{
 guard(async()=>{
   const args=new URLSearchParams(location.search);
   const data=await api('status');
-  ui.recall=!!data.options.recall;
   for(const p of data.projects)if(p.project){
     const option=new Option(projectName(p.project),p.project);
     option.title=p.project;project.add(option);
   }
-  $('notes').checked=ui.recall;
   render(null);
   await refreshModels(false);
   if(args.get('from'))await fromHistory(args.get('from'));

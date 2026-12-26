@@ -66,8 +66,10 @@ SECRET = re.compile(r'''(?ix)
 ''')
 ASSIGN = re.compile(r'''(?ix)(["']?\b(?:[a-z0-9]*_)*(?:api[_-]?key|access[_-]?token|secret[_-]?key|token|password|passwd|client[_-]?secret|refresh[_-]?token|secret|authorization)\b["']?\s*[:=]\s*)(?:"[^"\r\n]+"|'[^'\r\n]+'|[^\s,;&\]}]{4,})''')
 
-def redact(s):
-    s = str(s or '').replace('\x00', '').encode('utf-8', 'replace').decode().strip()
+def redact(s, *, strip=True):
+    s = str(s or '').replace('\x00', '').encode('utf-8', 'replace').decode()
+    if strip:
+        s=s.strip()
     return ASSIGN.sub(r'\1[已隐藏]', SECRET.sub('[已隐藏]', PRIVATE.sub('[私钥已隐藏]', s)))
 
 @contextlib.contextmanager
