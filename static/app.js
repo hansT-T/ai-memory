@@ -161,7 +161,8 @@ function empty(el,text,detail='') {
 }
 async function refresh(id=null,keepPosition=false) {
   const token=++listToken;
-  ++detailToken;
+  const detail=++detailToken;
+  if (id && !keepPosition && !isMemory()) loadingThread({id});
   renderSearch();
   try {
     const data=await getItems();
@@ -171,9 +172,21 @@ async function refresh(id=null,keepPosition=false) {
     list.replaceChildren();
     appendItems(data.items,data.total);
     if (!data.items.length) empty(list,state.q ? '没有匹配结果' : isMemory() ? '还没有记忆' : '没有对话');
+    if (detail!==detailToken) return setActive(state.active);
     const item=state.items.find(x=>x.id===id) || (id && !isMemory() ? {id} : state.items[0]);
-    if (item) await show(item,keepPosition);
-    else {
+    if (item) {
+      // On phones the list occupies the entire screen until a row is opened.
+      if (!id && !isMemory() && !reader.getClientRects().length) {
+        setActive(null);
+        updateURL(null);
+        messagePage=null;
+        reader.onscroll=null;
+        header.replaceChildren();
+        reader.replaceChildren();
+        return;
+      }
+      await show(item,keepPosition);
+    } else {
       setActive(null);
       header.replaceChildren();
       updateURL(null);
@@ -182,9 +195,12 @@ async function refresh(id=null,keepPosition=false) {
       openReader(false);
     }
   } catch(e) {
-    if (token===listToken) {empty(list,'获取列表失败',e.message); header.replaceChildren(); reader.replaceChildren();}
+    if (token===listToken && detail===detailToken) {empty(list,'获取列表失败',e.message); header.replaceChildren(); reader.replaceChildren();}
   }
 }
+matchMedia('(max-width:745px)').addEventListener('change',e=>{
+  if (!e.matches && !state.active && state.items.length) show(state.items[0]);
+});
 function updateURL(id) {
   const url=new URL(location.href);
   if (id && !isMemory()) url.searchParams.set('thread',id);
@@ -229,41 +245,117 @@ function messageCard(item,message) {
   card.append(bar,body);
   return card;
 }
+const pageSize=10;
 let messagePage=null;
-function renderMessages(item,messages,seq,keepPosition) {
-  const pageSize=50;
-  const hits=[];
-  if(state.q) messages.forEach((m,i)=>{ if(m.text.toLowerCase().includes(state.q.toLowerCase())) hits.push(i); });
-  const previous=keepPosition && messagePage?.id===item.id && messagePage.query===state.q ? messagePage : null;
-  const target=messages.findIndex(m=>m.seq===(previous?.match ?? seq));
-  let cursor=Math.max(0,hits.indexOf(target)),first,last;
-  // Follow new messages only when the reader was already at the end.
-  const restore=previous && previous.first<messages.length &&
-    (hits.includes(target) || !previous.atEnd || reader.scrollHeight-reader.clientHeight-reader.scrollTop>2);
-  function render(index=null,resume=false) {
-    const top=reader.scrollTop;
-    first=resume ? previous.first : Math.max(0,index===null ? messages.length-pageSize : index-10);
-    last=Math.min(messages.length,first+pageSize);
-    messagePage={id:item.id,query:state.q,match:messages[hits[cursor]]?.seq,first,atEnd:last===messages.length};
-    reader.replaceChildren();
-    if (first>0) reader.append(button('查看更早的消息',()=>render(Math.max(0,first-40)),'load','up'));
-    for (let i=first;i<last;i++) reader.append(messageCard(item,messages[i]));
-    if (last<messages.length) reader.append(button('查看后续消息',()=>render(last),'load','down'));
-    reader.scrollTop=resume ? top : index===null ? reader.scrollHeight : 0;
-    if (!resume && index>0) reader.querySelectorAll('article')[index-first]?.scrollIntoView({block:'start'});
+function getPage(id,params={}) {
+  return api('thread?'+new URLSearchParams({id,limit:pageSize,...params}));
+}
+function loadingThread(row) {
+  messagePage=null;
+  reader.onscroll=null;
+  const controls=draw('div','row controls');
+  controls.append(button('返回列表',()=>openReader(false),'icon-button back','back'));
+  header.replaceChildren(controls);
+  if (row.title) header.append(draw('h2','',row.title));
+  const status=draw('div','empty','正在加载对话…');
+  status.setAttribute('role','status');
+  reader.replaceChildren(status);
+}
+function renderMessages({thread:item,messages,matches}) {
+  const page=messagePage={item,query:state.q};
+  let first,end,cursor=0,busy=false,previousTop=0;
+  const earlier=button('加载更早的消息',()=>extend(true),'load','up');
+  const later=button('加载后续消息',()=>extend(false),'load','down');
+  const label=draw('span');
+  const matchesBar=draw('div','row matches');
+  if (matches.length) {
+    matchesBar.append(label,button('上一个匹配',()=>jump(-1),'icon-button','up'),button('下一个匹配',()=>jump(1),'icon-button','down'));
   }
-  if (!hits.length) { render(target<0?null:target,restore); return; }
-  const info=draw('div','row matches'), label=draw('span');
-  const jump=delta=>{
-    cursor=(cursor+delta+hits.length)%hits.length;
-    label.textContent='匹配消息 '+(cursor+1)+' / '+hits.length;
-    if (delta===0 && restore) return render(null,true);
-    render(hits[cursor]);
-    reader.querySelectorAll('article')[hits[cursor]-first]?.querySelector('mark')?.scrollIntoView({block:'center'});
+  function updateHeader() {
+    detailBar(item);
+    if (matches.length) header.append(matchesBar);
+    earlier.hidden=first===0;
+    later.hidden=end>=item.count;
+  }
+  function focusMatch() {
+    label.textContent='匹配消息 '+(cursor+1)+' / '+matches.length;
+    const card=reader.querySelectorAll('article')[matches[cursor]-first];
+    (card?.querySelector('mark') || card)?.scrollIntoView({block:'center'});
+  }
+  function render(rows) {
+    first=rows[0]?.seq ?? 0;
+    end=first+rows.length;
+    reader.replaceChildren(earlier,...rows.map(m=>messageCard(item,m)),later);
+    updateHeader();
+    if (matches.length) focusMatch();
+    else reader.scrollTop=reader.scrollHeight;
+    previousTop=reader.scrollTop;
+  }
+  async function fetchRows(params,apply) {
+    if (busy) return;
+    busy=true;
+    earlier.disabled=later.disabled=true;
+    try {
+      const data=await getPage(item.id,params);
+      if (page!==messagePage) return;
+      if (data.messages.length===0) throw new Error('对话已更新，请重新打开');
+      item.count=data.thread.count;
+      apply(data.messages);
+    } catch(e) {
+      if (page===messagePage) toast(e.message);
+    } finally {
+      earlier.disabled=later.disabled=busy=false;
+    }
+  }
+  function extend(up) {
+    const control=up?earlier:later;
+    if (control.hidden || busy) return;
+    control.querySelector('span').textContent='加载中…';
+    fetchRows(up?{before:first}:{offset:end},rows=>{
+      const cards=rows.map(m=>messageCard(item,m));
+      if (up) {
+        // Preserve the visible message even when the first page hides the button.
+        const anchor=earlier.nextElementSibling;
+        const top=anchor.getBoundingClientRect().top;
+        earlier.after(...cards);
+        first=rows[0].seq;
+        earlier.hidden=first===0;
+        reader.scrollTop+=anchor.getBoundingClientRect().top-top;
+        previousTop=reader.scrollTop;
+      } else {
+        later.before(...cards);
+        end+=rows.length;
+        later.hidden=end>=item.count;
+      }
+    }).finally(()=>control.querySelector('span').textContent=up?'加载更早的消息':'加载后续消息');
+  }
+  function jump(delta) {
+    if (busy) return;
+    const next=(cursor+delta+matches.length)%matches.length;
+    const seq=matches[next];
+    if (seq>=first && seq<end) {
+      cursor=next;
+      focusMatch();
+      previousTop=reader.scrollTop;
+      return;
+    }
+    const offset=Math.max(0,Math.min(seq-Math.floor(pageSize/2),item.count-pageSize));
+    fetchRows({offset},rows=>{cursor=next; render(rows);});
+  }
+  // Don't discard earlier pages while reading or navigating search results.
+  page.preserve=()=>busy || matches.length>0 || !later.hidden ||
+    reader.scrollHeight-reader.clientHeight-reader.scrollTop>2;
+  page.update=row=>{
+    if (row.count!=null) Object.assign(item,row);
+    updateHeader();
   };
-  info.append(label,button('上一个匹配',()=>jump(-1),'icon-button','up'),button('下一个匹配',()=>jump(1),'icon-button','down'));
-  header.append(info);
-  jump(0);
+  render(messages);
+  reader.onscroll=()=>{
+    const top=reader.scrollTop;
+    if (top<previousTop && top<=80) extend(true);
+    else if (top>previousTop && reader.scrollHeight-reader.clientHeight-top<=80) extend(false);
+    previousTop=top;
+  };
 }
 function modify(item, patch) {
   return isMemory()? api('memory',{id:item.id,share_only:true,...patch}) : api('thread',{id:item.id,...patch});
@@ -337,6 +429,8 @@ async function show(row,keepPosition=false) {
   setActive(row.id); updateURL(row.id);
   try {
     if(isMemory()) {
+      messagePage=null;
+      reader.onscroll=null;
       detailBar(row);
       const content=draw('article','memo');
       const tools=draw('div','row');
@@ -368,13 +462,18 @@ async function show(row,keepPosition=false) {
       reader.replaceChildren(content);
       reader.scrollTop=0;
     } else {
-      const data=await api('thread?id='+encodeURIComponent(row.id));
+      const current=keepPosition && messagePage?.item.id===row.id && messagePage.query===state.q ? messagePage : null;
+      if (current?.preserve()) return current.update(row);
+      if (!current) loadingThread(row);
+      const data=await getPage(row.id,state.q?{q:state.q}:{});
       if (token!==detailToken) return;
-      detailBar(data.thread);
-      renderMessages(data.thread,data.messages,row.match,keepPosition);
+      if (current?.preserve()) return current.update(data.thread);
+      renderMessages(data);
     }
   } catch(e) {
     if(token===detailToken) {
+      messagePage=null;
+      reader.onscroll=null;
       header.replaceChildren(button('返回列表',()=>openReader(false),'icon-button','back'));
       empty(reader,'无法打开对话',e.message);
     }

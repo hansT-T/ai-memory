@@ -48,7 +48,12 @@ def verify():
         raise AssertionError('service did not finish initial sync')
     assert not data['errors'] and data['count']==2, data
     assert data['automatic']==1,data
-    assert get('threads?q=OrionQueue')['total']==1
+    history=get('threads?q=OrionQueue')
+    assert history['total']==1
+    route='thread?id='+history['items'][0]['id']
+    assert get(route+'&limit=10&q=OrionQueue')['matches']==[0]
+    assert get(route+'&limit=10&before=0')['messages']==[]
+    assert get(route)['messages'][0]['seq']==0
     assert get('threads?q=PostgreSQL')['items'][0]['project']==r'c:\dev\test'
     for asset in ('ai','ai.js','ai.css','chat','chat.js','chat.css','markdown.js','quota.js','quota.css'):
         with client.open(url[:-4]+asset,timeout=4) as res:

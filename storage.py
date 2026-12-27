@@ -231,6 +231,11 @@ def excerpt(text,q,n=180):
     start = max(i-n//3,0)
     return ('…' if start else '') + text[start:start+n].strip() + ('…' if len(text)>start+n else '')
 
+def _message_match(q):
+    if len(q) >= 3:
+        return 'm.rowid IN (SELECT rowid FROM idx WHERE idx MATCH ?)', '"'+q.replace('"','""')+'"'
+    return 'instr(lower(m.text),lower(?))>0',q
+
 def threads(args, mcp=False):
     q = string(args.get('q',''),200)
     where,params = [],[]
@@ -246,10 +251,7 @@ def threads(args, mcp=False):
         where.append('p.favorite=1')
     cte,hit,join = '', 'NULL AS match', JOIN
     if q:
-        if len(q) >= 3:
-            cond,term = 'm.rowid IN (SELECT rowid FROM idx WHERE idx MATCH ?)', '"'+q.replace('"','""')+'"'
-        else:
-            cond,term = 'instr(lower(m.text),lower(?))>0',q
+        cond,term = _message_match(q)
         cte = 'WITH hits AS (SELECT m.tid,min(m.seq) n FROM messages m WHERE '+cond+' GROUP BY m.tid) '
         join += ' LEFT JOIN hits ON hits.tid=t.id '
         hit = 'hits.n AS match'
@@ -269,15 +271,49 @@ def threads(args, mcp=False):
             result.append(d)
         return dict(items=result,total=len(rows))
 
+def _thread_info(db,sid,project=None):
+    row = db.execute('SELECT '+FIELDS+JOIN+'WHERE t.id=?',(sid,)).fetchone()
+    if not row or (project is not None and (not row['shared'] or row['project'] != project)):
+        raise KeyError('会话不存在或未共享')
+    return view(row)
+
+def _messages(db,sid,offset,limit):
+    rows = db.execute('SELECT seq,role,text,ts FROM messages WHERE tid=? AND seq>=? ORDER BY seq LIMIT ?',
+                      (sid,offset,-1 if limit is None else limit))
+    return [dict(r) for r in rows]
+
 def thread(sid, project=None, offset=0, limit=None):
+    sid = string(sid)
     with connect() as db:
         db.execute("BEGIN")
-        row = db.execute('SELECT '+FIELDS+JOIN+'WHERE t.id=?',(string(sid),)).fetchone()
-        if not row or (project is not None and (not row['shared'] or row['project'] != project)):
-            raise KeyError('会话不存在或未共享')
-        rows = db.execute('SELECT seq,role,text,ts FROM messages WHERE tid=? AND seq>=? ORDER BY seq LIMIT ?',
-                          (sid,offset,-1 if limit is None else limit))
-        return dict(thread=view(row),messages=[dict(r) for r in rows])
+        info = _thread_info(db,sid,project)
+        return dict(thread=info,messages=_messages(db,sid,offset,limit))
+
+def thread_page(args):
+    """Read one history page and its boundaries from the same snapshot."""
+    sid = string(args.get('id',''))
+    limit = max(1,bound(args.get('limit'),10,10))
+    q = string(args.get('q',''),200)
+    with connect() as db:
+        db.execute("BEGIN")
+        info = _thread_info(db,sid)
+        count = info['count']
+        matches = []
+        if q:
+            cond,term = _message_match(q)
+            matches = [r[0] for r in db.execute(
+                'SELECT m.seq FROM messages m WHERE m.tid=? AND '+cond+' ORDER BY m.seq',(sid,term))]
+        if 'before' in args:
+            end = bound(args['before'],count,count)
+            limit = min(limit,end)
+            start = end-limit
+        elif 'offset' in args:
+            start = bound(args['offset'],0,count)
+        elif matches:
+            start = max(0,min(matches[0]-limit//2,count-limit))
+        else:
+            start = max(0,count-limit)
+        return dict(thread=info,matches=matches,messages=_messages(db,sid,start,limit))
 
 def update_thread(args):
     sid = string(args.get('id'))

@@ -38,6 +38,33 @@ class SharedMemoryTests(unittest.TestCase):
         self.assertRaises(ValueError,call,'search_history',{})
         self.assertEqual(len(call('list_projects',{})['projects']),2)
 
+    def test_history_pages_and_search(self):
+        def fixture(home):
+            yield dict(id='long',version=1,title='history',load=lambda:[
+                dict(role='user',ts=i,text=f"{i} "+('Needle' if i in (2,19) else 'body'))
+                for i in range(23)])
+        db.sync(providers={'codex':fixture})
+        sid=db.identity('codex','long')
+        def page(**args):
+            return db.thread_page(dict(id=sid,limit='10',**args))
+        def seqs(data):
+            return [m['seq'] for m in data['messages']]
+        latest=page()
+        self.assertEqual(latest['thread']['count'],23)
+        self.assertEqual(seqs(latest),list(range(13,23)))
+        self.assertEqual(seqs(page(before='13')),list(range(3,13)))
+        self.assertEqual(seqs(page(before='3')),[0,1,2])
+        self.assertEqual(seqs(page(before='0')),[])
+        self.assertEqual(seqs(page(offset='19')),list(range(19,23)))
+        hit=page(q='needle')
+        self.assertEqual(hit['matches'],[2,19])
+        self.assertIn(2,seqs(hit))
+        self.assertEqual(page(q='Ne')['matches'],[2,19])
+        self.assertEqual(seqs(page(q='history')),seqs(latest))
+        self.assertEqual(len(db.thread(sid)['messages']),23)
+        self.assertEqual(seqs(db.thread(sid,offset=7,limit=2)),[7,8])
+        self.assertRaises(KeyError,db.thread_page,dict(id='missing'))
+
     def test_sync_preferences_and_hidden_index(self):
         self.assertEqual(db.sync(providers=self.providers)['changed'],0)
         db.update_thread(dict(id=self.sid,favorite=True,title='我的会话',shared=False))

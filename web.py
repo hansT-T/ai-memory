@@ -164,6 +164,8 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/threads':
                 return self.reply(200,storage.threads(args,mcp=args.get('shared')=='1'))
             if path=='/api/thread':
+                if 'limit' in args:
+                    return self.reply(200,storage.thread_page(args))
                 return self.reply(200,storage.thread(args.get('id','')))
             if path=='/api/memories':
                 return self.reply(200,storage.memories(args))
