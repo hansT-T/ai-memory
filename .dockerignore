@@ -1,6 +1,7 @@
 **
 !desktop_bridge.py
 !codex_link.py
+!attachments.py
 !quota.py
 !chat_runner.py
 !chat_store.py

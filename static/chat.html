@@ -18,6 +18,8 @@
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.2"/><path d="m16 16 5 5"/></symbol>
     <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M21 5v5h-5M3 19v-5h5M4 9a8.5 8.5 0 0 1 16.5 1M3.5 14A8.5 8.5 0 0 0 20 15"/></symbol>
     <symbol id="i-menu" viewBox="0 0 24 24"><path d="M3 5h18M3 12h18M3 19h18"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><path d="m20.5 11.5-8.8 8.8a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 1 1 5.7 5.7l-9.2 9.2a2 2 0 1 1-2.8-2.8l8.3-8.3"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
     <symbol id="i-up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="12" height="12" rx="2.3"/><path d="M5.5 15.5h-.1a2 2 0 0 1-2-2V5.4a2 2 0 0 1 2-2h8.1a2 2 0 0 1 2 2v.1"/></symbol>
@@ -64,7 +66,13 @@
           <a id="indexed" hidden>查看入库记录 ↗</a>
           <span id="context"></span>
         </div>
+        <div id="file-draft" hidden>
+          <div id="file-list" aria-live="polite"></div>
+          <small><strong id="upload-state" role="status" hidden>正在提交附件… </strong>原件保存在本机，所选模型可读取。回答可能进入共享记忆，请勿上传敏感资料。</small>
+        </div>
+        <input id="file-input" type="file" multiple hidden aria-label="选择附件">
         <section class="composer">
+          <button type="button" id="attach" class="icon-button" data-icon="clip" aria-label="添加附件" title="添加图片、文档或文本文件 · 最多 5 个，合计 8 MiB"></button>
           <textarea id="prompt" rows="1" maxlength="24000" placeholder="输入消息，Shift + Enter 换行" aria-label="输入消息"></textarea>
           <div class="toolbar row">
             <span id="vendor-icon"></span>

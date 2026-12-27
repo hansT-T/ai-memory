@@ -9,6 +9,7 @@ import sys
 import threading
 from urllib.parse import parse_qs, urlsplit
 
+import attachments
 import storage
 import intelligence
 import ai_jobs
@@ -72,7 +73,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control','no-store')
         self.send_header('Cross-Origin-Resource-Policy','same-origin')
         self.send_header('Referrer-Policy','no-referrer')
-        self.send_header('Content-Security-Policy',"default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; img-src 'self'; connect-src 'self'")
+        self.send_header('Content-Security-Policy',"default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; img-src 'self' blob:; connect-src 'self'")
         self.send_header('Content-Length',str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -106,7 +107,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get('X-Requested-With')!='local-memory' or self.headers.get_content_type()!='application/json':
                 return self.reply(403,{'error':'请求格式不受支持'})
             size=int(self.headers.get('Content-Length','0'))
-            if size<1 or size>512000:
+            if size<1 or size>(attachments.MAX_BODY if path=='/api/chat/send' else 512000):
                 return self.reply(413,{'error':'内容过长或为空'})
             body=json.loads(self.rfile.read(size))
             if not isinstance(body,dict):
@@ -116,7 +117,11 @@ class Handler(BaseHTTPRequestHandler):
                 for job in quota.refresh(body.get('source'),body.get('force',False),local=local):
                     chat_worker.start_limits(chat_worker.local,job)
                 return self.reply(200,quota.overview())
-            if path=='/api/chat':
+            if path=='/api/chat/file':
+                return self.reply(200,chat_store.download(body.get('chat'),body.get('id')),'application/octet-stream')
+            if path=='/api/chat/send' and body.get('op')!='send':
+                raise ValueError('此接口仅支持发送消息')
+            if path in ('/api/chat','/api/chat/send'):
                 result=chat_store.action(body)
                 chat_worker.wake.set()
                 return self.reply(200,result)

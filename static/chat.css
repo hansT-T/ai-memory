@@ -163,3 +163,24 @@ article.turn{border:none;padding:22px 0 5px}
  .phone .welcome img,.phone .welcome p{display:none}
  .phone .welcome{padding:3px 0}
 }
+.composer{position:relative}
+#attach{color:var(--green);width:40px;height:40px;flex:none;border-radius:50%}
+#attach .icon{width:20px;height:20px}
+body:not(.phone) #attach{position:absolute;top:8px;left:9px}
+body:not(.phone) #prompt{padding-left:40px}
+.phone .composer{padding-left:3px}
+.phone #attach{width:42px;height:44px}
+#dock.dragging .composer{outline:2px dashed var(--green);outline-offset:2px}
+#file-draft{padding:4px 0 7px}
+#file-draft small{display:block;line-height:1.45}
+#file-list,.past-files{display:flex;gap:6px;overflow-x:auto;padding:4px 0;overscroll-behavior-x:contain}
+.past-files{flex-wrap:wrap;justify-content:flex-end;margin-top:4px}
+.file-card{display:flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:12px;background:var(--paper);padding:3px 4px 3px 10px;flex:none;max-width:100%}
+.file-card>img{width:36px;height:36px;object-fit:cover;border-radius:6px}
+.file-card>.icon{color:var(--green)}
+.file-info{min-width:0;max-width:170px}
+.file-info strong{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:550;font-size:13px}
+.file-info small{display:block;font-size:11px}
+.phone .file-card .icon-button{width:38px;height:40px}
+.phone .file-info{max-width:42vw}
+.phone #file-draft>small{font-size:11px}

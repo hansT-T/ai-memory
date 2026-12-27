@@ -1,7 +1,7 @@
 'use strict';
 const state={q:''};
 const promptBox=$('prompt'),vendor=$('vendor'),model=$('model'),project=$('project'),flow=$('flow');
-const ask=a=>api('chat',a);
+const ask=a=>api(a.op==='send'&&a.files?.length?'chat/send':'chat',a);
 function webResult(t){
   const row=draw('div','web-result');
   if(t.web.searched)row.append(draw('span','','模型已发起搜索'));
@@ -136,6 +136,92 @@ const ui={catalog:{},chat:null,stream:null,active:null,submitting:false,selected
 const link=(target,text)=>{const a=draw('a','',text);a.href=target;return a;};
 const guard=fn=>async(...args)=>{try{await fn(...args);}catch(e){toast(e.message);}};
 const control=(id,fn)=>$(id).onclick=guard(fn);
+// Files stay in the browser until Send. History loads only names and sizes.
+let draftFiles=[];
+const maxBytes=8*1024*1024;
+const fileSize=n=>n<1024?n+' B':n<1048576?Math.ceil(n/1024)+' KB':(n/1048576).toFixed(1)+' MB';
+function fileCard(file){
+  const chip=draw('div','file-card');
+  const info=draw('div','file-info');
+  info.append(draw('strong','',file.name),draw('small','',fileSize(file.size)));
+  chip.title=file.name;chip.append(icon('clip'),info);
+  return chip;
+}
+function setFiles(files){
+  if(files.length>5||files.reduce((n,f)=>n+f.size,0)>maxBytes)throw Error('每条消息最多 5 个附件，合计不超过 8 MiB');
+  if(files.some(f=>!f.size))throw Error('不能上传空文件');
+  if(files.some(f=>f.name.length>180))throw Error('文件名过长，请先重命名');
+  draftFiles=files;
+  const list=$('file-list');
+  for(const img of list.querySelectorAll('img'))URL.revokeObjectURL(img.src);
+  list.replaceChildren();
+  $('file-draft').hidden=!files.length;
+  promptBox.placeholder=files.length?'输入关于附件的问题…':phone.matches?'输入消息…':desktopPlaceholder;
+  files.forEach((file,i)=>{
+    const chip=fileCard(file);
+    if(/\.(png|jpe?g|webp)$/i.test(file.name)){
+      const img=draw('img');img.alt='';img.src=URL.createObjectURL(file);
+      img.onerror=()=>img.replaceWith(icon('clip'));
+      chip.firstChild.replaceWith(img);
+    }
+    chip.append(button('移除 '+file.name,()=>{if(!ui.submitting)setFiles(files.filter((_,j)=>i!==j));},'icon-button','close'));
+    list.append(chip);
+  });
+}
+function addFiles(files){
+  if(ui.submitting||ui.chat?.blocked)return;
+  try{setFiles([...draftFiles,...files]);}catch(e){toast(e.message);}
+}
+function encodeFile(file){
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve({name:file.name,data:reader.result.split(',')[1]});
+    reader.onerror=()=>reject(Error('无法读取附件，请重新选择'));
+    reader.readAsDataURL(file);
+  });
+}
+async function loadFile(chat,file){
+  const res=await fetch('/api/chat/file',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'local-memory'},
+    body:JSON.stringify({chat,id:file.id})});
+  if(!res.ok)throw Error('无法获取附件，可能已被删除');
+  const blob=await res.blob();
+  return new File([blob],file.name,{type:'application/octet-stream'});
+}
+function pastFiles(turn){
+  const list=draw('div','past-files'),chat=ui.chat.id;
+  for(const file of turn.files){
+    const chip=fileCard(file);
+    chip.append(button('下载 '+file.name,guard(async()=>{
+      const url=URL.createObjectURL(await loadFile(chat,file));
+      const a=link(url,'下载');a.download=file.name;document.body.append(a);a.click();a.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),60000);
+    }),'icon-button','download'),button('再次附上 '+file.name,guard(async()=>{
+      const f=await loadFile(chat,file);
+      if(ui.chat?.id===chat)addFiles([f]);
+    }),'icon-button','plus'));
+    list.append(chip);
+  }
+  return list;
+}
+async function replayFiles(turn){
+  if(draftFiles.length&&!await dialog('替换待发送附件？',[draw('p','','将使用原消息中的附件。')],'替换'))return;
+  const id=ui.chat.id,files=await Promise.all((turn.files||[]).map(f=>loadFile(id,f)));
+  if(ui.chat?.id===id&&!ui.active&&!ui.submitting)return files;
+}
+$('attach').onclick=()=>$('file-input').click();
+$('file-input').onchange=e=>{addFiles(e.target.files);e.target.value='';};
+promptBox.addEventListener('paste',e=>{
+  if(e.clipboardData?.files.length){e.preventDefault();addFiles(e.clipboardData.files);}
+});
+for(const name of ['dragover','drop','dragleave']){
+  document.addEventListener(name,e=>{
+    if(!e.dataTransfer?.types.includes('Files'))return;
+    e.preventDefault();
+    $('dock').classList.toggle('dragging',name==='dragover');
+    if(name==='drop')addFiles(e.dataTransfer.files);
+  });
+}
+
 function dialog(title,content,label='确认'){
   const d=$('popup');
   $('dialog-title').textContent=title;
@@ -157,6 +243,8 @@ function controls(){
   $('send').hidden=busy;$('stop').hidden=!busy;
   $('send').disabled=!!locked||!promptBox.value.trim()||!model.value;
   $('stop').disabled=ui.submitting;
+  $('attach').disabled=ui.submitting||!!c?.blocked;
+  for(const b of $('file-list').querySelectorAll('button'))b.disabled=ui.submitting;
   vendor.disabled=!!locked;model.disabled=!!locked||!model.value;
   $('refresh').disabled=!!locked;
   $('remove').disabled=!!busy;
@@ -238,6 +326,7 @@ function drawTurn(t,last,previous){
     const line=draw('div','switch');line.append(draw('b','','切换至 '+names[t.source]+' · '+t.model));area.append(line);
   }
   area.append(draw('div','question',t.question));
+  if(t.files?.length)area.append(pastFiles(t));
   const card=draw('article','turn'),head=draw('div','turn-head'),avatar=draw('div','avatar '+t.source);
   avatar.append(icon(t.source));
   const route=draw('span','',running(t)?'':t.mode==='start'&&!ui.chat.tid&&t.seq===1?'新会话':label[t.mode]);
@@ -274,7 +363,9 @@ function drawTurn(t,last,previous){
       if(!model.value||ui.submitting)return;
       if(await dialog('在新分支重新生成？',[draw('p','','使用 '+model.value+' 重新回答，当前版本将保留。')],'重新生成')){
         const src=vendor.value,key=model.value,level=effort.value;
-        await branch(t.seq-1);
+        const files=await replayFiles(t);
+        if(!files)return;
+        await branch(t.seq-1);setFiles(files);
         vendor.value=src;ui.selected[src]=key;choose();chooseEffort(level);
         promptBox.value=t.question;resize();await send();
       }
@@ -340,7 +431,7 @@ async function openChat(id,keep=false){
       ui.selected[last.source]=last.model;
       if(last.effort||last.source==='codex')strength.set(last.source+'/'+last.model,last.effort);
     }
-    $('fork').checked=false;promptBox.value='';
+    $('fork').checked=false;promptBox.value='';setFiles([]);
   }
   render(c);
   window.history.replaceState(null,'',c?'/chat?id='+c.id:'/chat');
@@ -389,6 +480,9 @@ async function confirmation(r,key){
   return dialog('确认发送范围',points.map(text=>draw('p','',text)),'确认并发送');
 }
 async function retry(t,fresh){
+  const files=await replayFiles(t);
+  if(!files)return;
+  setFiles(files);
   promptBox.value=t.question;resize();
   $('fork').checked=t.mode==='fork'&&!fresh;
   await send(fresh);
@@ -398,25 +492,30 @@ async function send(fresh=false){
   const args={op:'send',source:vendor.value,model:model.value,question:promptBox.value,
     effort:effort.value,fork:!$('fork-box').hidden&&$('fork').checked,
     fresh,after:ui.chat?.turns.length||0};
+  const draft=draftFiles,chatId=ui.chat?.id;
   ui.submitting=true;controls();
   try{
-    if(!ui.chat){
-      const created=await ask({op:'create',project:project.value});
-      await openChat(created.chat,true);
+    if(draft.length){
+      $('upload-state').hidden=false;
+      args.files=await Promise.all(draft.map(encodeFile));
+      if(chatId!==ui.chat?.id||draft!==draftFiles)return;
     }
-    args.chat=ui.chat.id;
+    if(chatId)args.chat=chatId;
+    else args.project=project.value;
     let result=await ask(args);
+    if(ui.chat?.id!==chatId||draft!==draftFiles)return;
     if(result.confirm){
       if(!await confirmation(result,model.selectedOptions[0].text+(args.effort?' · '+args.effort:'')))return;
       result=await ask({...args,confirm:true});
     }
     if(phone.matches)hideIntro();
-    if(ui.chat?.id!==result.chat)return;
+    if(ui.chat?.id!==chatId||draft!==draftFiles)return;
+    if(draft.length)setFiles([]);
     if(promptBox.value===args.question)promptBox.value='';
     $('fork').checked=false;
     await openChat(result.chat,true);
     flow.scrollTop=flow.scrollHeight;
-  }finally{ui.submitting=false;controls();}
+  }finally{$('upload-state').hidden=true;ui.submitting=false;controls();}
 }
 control('send',()=>send());
 control('stop',async()=>{if(ui.active)await ask({op:'stop',turn:ui.active});});

@@ -5,10 +5,11 @@ import time
 import uuid
 
 import storage
+import attachments
 import quota
 import chat_runner as runner
 
-SCHEMA=quota.SCHEMA+"""
+SCHEMA=quota.SCHEMA+attachments.SCHEMA+"""
 CREATE TABLE IF NOT EXISTS web_chats(
  id TEXT PRIMARY KEY,title TEXT,project TEXT,tid TEXT,seed_end INTEGER,seed_version TEXT,
  parent TEXT,updated REAL);
@@ -146,9 +147,22 @@ def create(db,a):
         turns=db.execute("""SELECT * FROM web_turns WHERE chat=? AND seq<=? AND status='done'
                             ORDER BY seq""",(parent,end)).fetchall()
         for seq,t in enumerate(turns,1):
+            copy_id=uid()
             db.execute("""INSERT INTO web_turns VALUES (?,?,?,?,?,?,?,'done','',?,'copy',?,NULL,0)""",
-                       (uid(),cid,seq,t['source'],t['model'],t['question'],t['answer'],t['stamp'],t['notes']))
+                       (copy_id,cid,seq,t['source'],t['model'],t['question'],t['answer'],t['stamp'],t['notes']))
+            db.execute("INSERT INTO web_attachments SELECT ?,pos,file FROM web_attachments WHERE turn=?",
+                       (copy_id,t['id']))
     return cid
+
+
+def download(chat,key):
+    with storage.connect() as db:
+        row=db.execute("""SELECT content FROM web_files f JOIN web_attachments a ON a.file=f.id
+            JOIN web_turns t ON t.id=a.turn WHERE f.id=? AND t.chat=?""",
+            (storage.string(key,32),storage.string(chat,32))).fetchone()
+        if not row:
+            raise ValueError('附件已移除或不属于此对话')
+        return row['content']
 
 
 def detail(cid):
@@ -161,7 +175,13 @@ def detail(cid):
         levels=dict(db.execute("SELECT turn,effort FROM web_effort JOIN web_turns ON turn=id WHERE chat=?",(cid,)))
         lookups={row['turn']:row for row in db.execute(
             "SELECT turn,query,result FROM web_lookup JOIN web_turns ON turn=id WHERE chat=?",(cid,))}
+        files={}
+        for r in db.execute('''SELECT a.turn,f.id,f.name,length(f.content) AS size FROM web_attachments a
+                JOIN web_turns t ON t.id=a.turn JOIN web_files f ON f.id=a.file
+                WHERE t.chat=? ORDER BY a.turn,a.pos''',(cid,)):
+            files.setdefault(r['turn'],[]).append(dict(id=r['id'],name=r['name'],size=r['size']))
         for t in c['turns']:
+            t['files']=files.get(t['id'],[])
             lookup=lookups.get(t['id'])
             if lookup:
                 t.update(query=lookup['query'],web=json.loads(lookup['result']))
@@ -233,6 +253,7 @@ def submit(db,a):
     seed=origin(db,c['tid'])
     source=storage.string(a['source'],20)
     model=storage.string(a['model'],120)
+    files=attachments.decode(a.get('files',[]))
     if not storage.string(a['question'],24000):
         raise ValueError('消息不能为空')
     question=storage.redact(a['question'],strip=False)
@@ -297,6 +318,7 @@ def submit(db,a):
     now=time.time()
     db.execute("""INSERT INTO web_turns VALUES (?,?,?,?,?,?,'','queued','',?,?,?,NULL,?)""",
                (token,cid,seq+1,source,model,question,now,'fork' if fork else 'direct' if direct else 'start',int(use_notes),now))
+    attachments.save(db,token,files)
     if effort:
         db.execute("INSERT INTO web_effort VALUES(?,?)",(token,effort))
     if 'share' in a and not storage.flag(a['share']):
@@ -316,6 +338,9 @@ def action(a):
         elif op=='create':
             return dict(chat=create(db,a))
         elif op=='send':
+            # Invalid files must not leave an empty chat behind.
+            if 'chat' not in a and 'project' in a:
+                a=dict(a,chat=create(db,dict(project=a['project'])))
             return submit(db,a)
         elif op=='stop':
             db.execute("""UPDATE web_turns SET status='stopped',error='',lease=NULL WHERE id=?
@@ -409,6 +434,7 @@ def prepare(db,t):
         job['copy_context']=build_context(0,True,True)
     level=db.execute("SELECT effort FROM web_effort WHERE turn=?",(t['id'],)).fetchone()
     job['effort']=level[0] if level else ''
+    job['files']=attachments.transfer(db,t['id'])
     return job,fingerprint
 
 
