@@ -72,7 +72,7 @@ async function loadStatus() {
   if (data.syncing) poll = setTimeout(() => loadStatus().catch(e=>toast(e.message)), 1600);
   if (previous?.syncing && !data.syncing) {
     toast(data.errors.length ? '同步结束，部分来源存在问题' : '同步完成');
-    refresh(state.active);
+    refresh(state.active,true);
   }
 }
 $('sync').onclick = async () => {
@@ -159,7 +159,7 @@ function empty(el,text,detail='') {
   if (detail) block.append(draw('p','',detail));
   el.replaceChildren(block);
 }
-async function refresh(id=null) {
+async function refresh(id=null,keepPosition=false) {
   const token=++listToken;
   ++detailToken;
   renderSearch();
@@ -172,7 +172,7 @@ async function refresh(id=null) {
     appendItems(data.items,data.total);
     if (!data.items.length) empty(list,state.q ? '没有匹配结果' : isMemory() ? '还没有记忆' : '没有对话');
     const item=state.items.find(x=>x.id===id) || (id && !isMemory() ? {id} : state.items[0]);
-    if (item) await show(item);
+    if (item) await show(item,keepPosition);
     else {
       setActive(null);
       header.replaceChildren();
@@ -229,26 +229,35 @@ function messageCard(item,message) {
   card.append(bar,body);
   return card;
 }
-function renderMessages(item,messages,seq) {
-  let first=0,last=0;
-  function render(index) {
-    first=Math.max(0,index-10);
-    last=Math.min(messages.length,first+50);
+let messagePage=null;
+function renderMessages(item,messages,seq,keepPosition) {
+  const pageSize=50;
+  const hits=[];
+  if(state.q) messages.forEach((m,i)=>{ if(m.text.toLowerCase().includes(state.q.toLowerCase())) hits.push(i); });
+  const previous=keepPosition && messagePage?.id===item.id && messagePage.query===state.q ? messagePage : null;
+  const target=messages.findIndex(m=>m.seq===(previous?.match ?? seq));
+  let cursor=Math.max(0,hits.indexOf(target)),first,last;
+  // Follow new messages only when the reader was already at the end.
+  const restore=previous && previous.first<messages.length &&
+    (hits.includes(target) || !previous.atEnd || reader.scrollHeight-reader.clientHeight-reader.scrollTop>2);
+  function render(index=null,resume=false) {
+    const top=reader.scrollTop;
+    first=resume ? previous.first : Math.max(0,index===null ? messages.length-pageSize : index-10);
+    last=Math.min(messages.length,first+pageSize);
+    messagePage={id:item.id,query:state.q,match:messages[hits[cursor]]?.seq,first,atEnd:last===messages.length};
     reader.replaceChildren();
     if (first>0) reader.append(button('查看更早的消息',()=>render(Math.max(0,first-40)),'load','up'));
     for (let i=first;i<last;i++) reader.append(messageCard(item,messages[i]));
     if (last<messages.length) reader.append(button('查看后续消息',()=>render(last),'load','down'));
-    reader.scrollTop=0;
-    if (index>0) reader.querySelectorAll('article')[index-first]?.scrollIntoView({block:'start'});
+    reader.scrollTop=resume ? top : index===null ? reader.scrollHeight : 0;
+    if (!resume && index>0) reader.querySelectorAll('article')[index-first]?.scrollIntoView({block:'start'});
   }
-  const hits=[];
-  if(state.q) messages.forEach((m,i)=>{ if(m.text.toLowerCase().includes(state.q.toLowerCase())) hits.push(i); });
-  let cursor=Math.max(0,hits.indexOf(messages.findIndex(m=>m.seq===seq)));
-  if (!hits.length) { render(Math.max(0,messages.findIndex(m=>m.seq===seq))); return; }
+  if (!hits.length) { render(target<0?null:target,restore); return; }
   const info=draw('div','row matches'), label=draw('span');
   const jump=delta=>{
     cursor=(cursor+delta+hits.length)%hits.length;
     label.textContent='匹配消息 '+(cursor+1)+' / '+hits.length;
+    if (delta===0 && restore) return render(null,true);
     render(hits[cursor]);
     reader.querySelectorAll('article')[hits[cursor]-first]?.querySelector('mark')?.scrollIntoView({block:'center'});
   };
@@ -323,7 +332,7 @@ function detailBar(item) {
   }
   header.replaceChildren(controls,title,meta);
 }
-async function show(row) {
+async function show(row,keepPosition=false) {
   const token=++detailToken;
   setActive(row.id); updateURL(row.id);
   try {
@@ -362,7 +371,7 @@ async function show(row) {
       const data=await api('thread?id='+encodeURIComponent(row.id));
       if (token!==detailToken) return;
       detailBar(data.thread);
-      renderMessages(data.thread,data.messages,row.match);
+      renderMessages(data.thread,data.messages,row.match,keepPosition);
     }
   } catch(e) {
     if(token===detailToken) {
@@ -404,7 +413,7 @@ function rename(item) {
   title.maxLength=220;
   modal('重命名对话',[field('标题',title,item.title,'留空恢复原始标题')],'保存',async()=>{
     await modify(item,{title:title.value.trim()});
-    refresh(item.id);
+    refresh(item.id,true);
   });
 }
 function editMemory(item={}) {
